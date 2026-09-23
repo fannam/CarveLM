@@ -31,7 +31,6 @@ class HybridOTDistillerMixin:
             run_name=run_name,
         )
         self.ot_config = ot_config or OTConfig()
-        self.history = self._initialize_history()
 
     def _tracked_metric_keys(self) -> tuple[str, ...]:
         return ("ot_loss",)
