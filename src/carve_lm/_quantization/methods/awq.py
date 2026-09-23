@@ -207,14 +207,11 @@ class AWQQuantizer:
                 if module.bias is not None:
                     temp_linear.bias.data.copy_(module.bias.data)
 
-                # Create QuantizedLinear
-                q_layer = QuantizedLinear.from_float(temp_linear, cfg)
+                # Create QuantizedLinear, storing best_scale as the layer's input_scale so
+                # forward() divides activations by it, cancelling out the weight scaling
+                # above: (x / best_scale) @ (W * best_scale)_quant^T == x @ W^T.
+                q_layer = QuantizedLinear.from_float(temp_linear, cfg, input_scale=best_scale)
 
-                # Multiply the dequantization scale or inverse scale back so forward pass matches
-                # If per-channel: q_layer.scales is [out_features, 1]
-                # If per-group: q_layer.scales is [out_features, num_groups]
-                # The effective weight is Q * scales / best_scale
-                # We update the stored weight dequantization directly
                 parent_name, child_name = name.rsplit(".", 1) if "." in name else ("", name)
                 parent = target_model.get_submodule(parent_name) if parent_name else target_model
                 setattr(parent, child_name, q_layer)

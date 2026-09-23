@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import Any, Callable, Iterator, Sequence
 
 import torch
 import torch.nn as nn
 
-from ..config import GPTQConfig
+from ..config import GPTQConfig, QuantGranularity
 from ..functional import quantize_symmetric
 from ..modules import QuantizedLinear
 
@@ -94,13 +95,21 @@ class GPTQQuantizer:
                 except Exception:
                     pass
 
-        # Update layer weights with GPTQ-optimized weights and construct QuantizedLinear
+        # Update layer weights with GPTQ-optimized weights and construct QuantizedLinear.
+        # w_quant already sits on the per-block quantization grid used above for the
+        # Hessian error compensation (blocks of `block_size` columns). Force the final
+        # QuantizedLinear to quantize with per_group/group_size=block_size so it lands on
+        # exactly the same grid, instead of re-deriving a different scale (e.g. one scale
+        # per whole row under per_channel) that would silently reintroduce error GPTQ just
+        # corrected for.
+        final_cfg = replace(cfg, granularity=QuantGranularity.PER_GROUP, group_size=block_size)
+
         temp_linear = nn.Linear(in_features, out_features, bias=linear.bias is not None, device=device)
         temp_linear.weight.data.copy_(w_quant)
         if linear.bias is not None:
             temp_linear.bias.data.copy_(linear.bias.data)
 
-        quantized_linear = QuantizedLinear.from_float(temp_linear, cfg)
+        quantized_linear = QuantizedLinear.from_float(temp_linear, final_cfg)
         return quantized_linear
 
     def quantize_model(

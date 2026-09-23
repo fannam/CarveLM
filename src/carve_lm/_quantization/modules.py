@@ -72,6 +72,12 @@ class QuantizedLinear(nn.Module):
 
         self.register_buffer("scales", torch.ones(scales_shape, dtype=dtype, device=device))
 
+        # Per-input-channel scale applied to activations before the matmul.
+        # Used by AWQ/SmoothQuant to compensate for the channel-wise weight
+        # scaling they apply before quantization: y = (x / input_scale) @ (W * input_scale)_quant^T.
+        # Defaults to ones (no-op) for methods that don't use it (RTN, GPTQ).
+        self.register_buffer("input_scale", torch.ones(in_features, dtype=dtype, device=device))
+
         if self.scheme == QuantScheme.ASYMMETRIC:
             self.register_buffer(
                 "zero_points",
@@ -94,9 +100,15 @@ class QuantizedLinear(nn.Module):
         cls,
         linear: nn.Linear,
         config: QuantConfig,
+        input_scale: torch.Tensor | None = None,
     ) -> "QuantizedLinear":
         """
         Construct a QuantizedLinear layer from a float nn.Linear layer and QuantConfig.
+
+        `input_scale`, if provided, is the per-input-channel scale that `linear.weight`
+        was already multiplied by (e.g. by AWQ/SmoothQuant) prior to calling this method.
+        It is stored so `forward` can divide incoming activations by it, keeping the
+        layer's output mathematically equivalent to the original unscaled linear.
         """
         has_bias = linear.bias is not None
         device = linear.weight.device
@@ -150,6 +162,9 @@ class QuantizedLinear(nn.Module):
             if has_bias:
                 layer.bias.copy_(linear.bias.data)
 
+            if input_scale is not None:
+                layer.input_scale.copy_(input_scale.to(dtype=layer.input_scale.dtype, device=layer.input_scale.device))
+
         return layer
 
     def dequantize_weight(self, dtype: torch.dtype | None = None) -> torch.Tensor:
@@ -196,13 +211,17 @@ class QuantizedLinear(nn.Module):
             dtype=self.scales.dtype,
         )
         with torch.no_grad():
-            linear.weight.copy_(self.dequantize_weight())
+            w = self.dequantize_weight()
+            w = w / self.input_scale.to(dtype=w.dtype, device=w.device)
+            linear.weight.copy_(w)
             if self.bias is not None:
                 linear.bias.copy_(self.bias)
         return linear
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         w_dequant = self.dequantize_weight(dtype=x.dtype)
+
+        x = x / self.input_scale.to(dtype=x.dtype)
 
         if self.act_bits is not None:
             # Dynamic activation quantization (e.g. W8A8)

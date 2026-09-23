@@ -149,6 +149,7 @@ class SmoothQuantQuantizer:
                     continue
 
                 # Apply smoothing if activation scale exists
+                scale = None
                 if name in act_scales:
                     w_max = torch.amax(torch.abs(module.weight), dim=0).clamp(min=1e-5)
                     a_scale = act_scales[name].to(
@@ -157,10 +158,12 @@ class SmoothQuantQuantizer:
                     scale = (a_scale.pow(cfg.alpha) / w_max.pow(1.0 - cfg.alpha)).clamp(min=1e-5)
                     module.weight.data.mul_(scale.view(1, -1))
 
-                # Replace with QuantizedLinear
+                # Replace with QuantizedLinear. `scale` (if any) is stored as the layer's
+                # input_scale so forward() divides activations by it, keeping
+                # (x / scale) @ (W * scale)_quant^T mathematically equivalent to x @ W^T.
                 parent_name, child_name = name.rsplit(".", 1) if "." in name else ("", name)
                 parent = target_model.get_submodule(parent_name) if parent_name else target_model
-                quantized_layer = QuantizedLinear.from_float(module, cfg)
+                quantized_layer = QuantizedLinear.from_float(module, cfg, input_scale=scale)
                 setattr(parent, child_name, quantized_layer)
 
         logger.info("SmoothQuant quantization applied successfully.")
