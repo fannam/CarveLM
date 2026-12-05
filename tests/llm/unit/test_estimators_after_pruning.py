@@ -60,7 +60,7 @@ def test_estimators_follow_non_uniform_layers_after_global_group_pruning():
         WidthGroupConfig(
             pruning_ratio=0.25,
             mlp_layers=(),
-            global_pruning=True,
+            scope="global",
             estimator=EstimatorSpec("magnitude.group", {"norm": "l1"}),
         ),
     )

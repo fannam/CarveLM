@@ -29,6 +29,17 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
 
 ### Added
 
+- **Users decide every pruning step.** All structured pruners (LLM, VLM
+  language, vision and merger) gain `select_groups(keep=...)` /
+  `select_groups(prune=...)`, which turns an explicit choice into a plan with
+  no ratio or ranking applied; the plan saves and reloads like any other.
+  `DepthBlockPruner.prune_layers(indices)` and
+  `ComponentPruner.prune_layers(attention=..., mlp=...)` remove exactly the given
+  layers/sublayers.
+- `WidthGroupConfig.scope` (`"family"` default, `"global"`, `"layer"` for a
+  uniform per-layer width) and per-family ratios
+  (`pruning_ratio={"attention": 0.1, "mlp": 0.3}`).
+
 - `QuantizedLinear` runs a real INT8 matmul (`torch._int_mm`) for symmetric
   W8A8 per-channel/per-tensor layers on CUDA (`layer.kernel == "int8_mm"`).
   Combine with `torch.compile` for a speedup over fp16 (2.5–2.7× at 256+
@@ -85,5 +96,6 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
 | `available_element_pruning_strategies()` | `WidthPruner(...).available_strategies()` |
 | `carve_lm.llm.adapters.{base,decoder,registry,model_adapters,llama,qwen2,qwen3,mistral}` modules | import from `carve_lm.llm.adapters` |
 | `carve_lm.*.estimators._base`, `.element`, `.layer`, `.block` modules | import from `carve_lm.llm.estimators` |
+| `WidthGroupConfig(global_pruning=...)` | `scope="global"` (`True`) / `scope="family"` (`False`, the default); saved manifests are translated automatically |
 | `TeacherCorrection`, `*.distillation.teacher_correction`, `scripts/recovery/teacher_correction_accelerate.py` | `SupervisedFineTuner`, `scripts/recovery/supervised_finetune_accelerate.py` |
 | Loading pruning manifests with `version: 1` | Re-save with 0.1.x as version 2 before upgrading |

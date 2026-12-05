@@ -36,12 +36,36 @@ class EstimatorSpec:
         )
 
 
+WIDTH_GROUP_SCOPES = ("family", "global", "layer")
+WIDTH_GROUP_FAMILIES = ("attention", "mlp")
+
+
 @dataclass(frozen=True)
 class WidthGroupConfig:
-    pruning_ratio: float
+    """Policy for ``width.group`` (attention KV groups and MLP neurons).
+
+    Every choice here is a policy the user picks; the defaults are only defaults.
+    To decide unit by unit instead, use ``WidthGroupPruner.select_groups``.
+
+    * ``pruning_ratio``: fraction of units to remove. A float applies to both
+      families; ``{"attention": 0.1, "mlp": 0.3}`` sets them separately (a
+      missing family is not pruned). A mapping requires ``scope`` other than
+      ``"global"``.
+    * ``scope``: which units compete for removal. ``"family"`` (default) ranks
+      attention groups across all layers, and MLP neurons across all layers;
+      ``"global"`` ranks both families in one pool; ``"layer"`` prunes the same
+      fraction from every layer.
+    * ``attention_layers`` / ``mlp_layers``: restrict pruning to these layers
+      (``None`` = all, ``()`` = none).
+    * ``min_keep_per_layer``: units each layer keeps per family, in any scope.
+    * ``estimator``: how ``estimate()`` scores units; ignored when you pass
+      your own scores to ``select``.
+    """
+
+    pruning_ratio: float | dict[str, float]
     attention_layers: tuple[int, ...] | None = None
     mlp_layers: tuple[int, ...] | None = None
-    global_pruning: bool = False
+    scope: str = "family"
     min_keep_per_layer: int = 1
     estimator: EstimatorSpec = field(
         default_factory=lambda: EstimatorSpec("magnitude.group", {"norm": "l1"})
@@ -49,7 +73,20 @@ class WidthGroupConfig:
     clone_model: bool = True
 
     def __post_init__(self) -> None:
-        _validate_ratio("pruning_ratio", self.pruning_ratio)
+        ratio = self.pruning_ratio
+        if isinstance(ratio, dict):
+            unknown = set(ratio) - set(WIDTH_GROUP_FAMILIES)
+            if unknown:
+                raise ValueError(f"pruning_ratio keys must be in {WIDTH_GROUP_FAMILIES}, got {sorted(unknown)}.")
+            for family, value in ratio.items():
+                _validate_ratio(f"pruning_ratio[{family!r}]", float(value))
+            object.__setattr__(self, "pruning_ratio", {family: float(value) for family, value in ratio.items()})
+        else:
+            _validate_ratio("pruning_ratio", ratio)
+        if self.scope not in WIDTH_GROUP_SCOPES:
+            raise ValueError(f"scope must be one of {WIDTH_GROUP_SCOPES}, got {self.scope!r}.")
+        if self.scope == "global" and isinstance(self.pruning_ratio, dict):
+            raise ValueError("scope='global' ranks both families together, so it needs a single pruning_ratio.")
         object.__setattr__(self, "attention_layers", _normalize_layers(self.attention_layers))
         object.__setattr__(self, "mlp_layers", _normalize_layers(self.mlp_layers))
         if self.min_keep_per_layer < 0:
@@ -59,21 +96,27 @@ class WidthGroupConfig:
             estimator = EstimatorSpec.from_dict(estimator)
         object.__setattr__(self, "estimator", estimator)
 
+    def ratio_for(self, family: str) -> float:
+        if isinstance(self.pruning_ratio, dict):
+            return self.pruning_ratio.get(family, 0.0)
+        return self.pruning_ratio
+
     def to_dict(self) -> dict:
-        data = {
+        return {
             "pruning_ratio": self.pruning_ratio,
             "attention_layers": self.attention_layers,
             "mlp_layers": self.mlp_layers,
-            "global_pruning": self.global_pruning,
+            "scope": self.scope,
             "min_keep_per_layer": self.min_keep_per_layer,
             "estimator": self.estimator.to_dict(),
             "clone_model": self.clone_model,
         }
-        return data
 
     @classmethod
     def from_dict(cls, payload: dict) -> WidthGroupConfig:
         payload = dict(payload)
+        if "global_pruning" in payload:  # manifests written by carve-lm 0.1
+            payload.setdefault("scope", "global" if payload.pop("global_pruning") else "family")
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
         return cls(**payload)

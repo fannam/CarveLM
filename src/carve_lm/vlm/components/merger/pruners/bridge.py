@@ -5,7 +5,12 @@ import torch
 from carve_lm._adapters import resolve_model_adapter as resolve_language_adapter
 from carve_lm._pruning.discovery import discover_channelwise
 from carve_lm._pruning.estimation import estimate_scores as estimate_language_scores
-from carve_lm._pruning.executors import apply_channelwise_plan, select_channelwise_plan
+from carve_lm._pruning.executors import (
+    apply_channelwise_plan,
+    channelwise_plan_from_selected,
+    select_channelwise_plan,
+)
+from carve_lm._pruning.selection import ExplicitSelectionMixin
 from carve_lm._pruning.types import DiscoveryContext, PruningPlan, PruningResult
 
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
@@ -16,7 +21,7 @@ from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
 
 @PRUNER_REGISTRY.register("width.bridge")
-class BridgeChannelPruner:
+class BridgeChannelPruner(ExplicitSelectionMixin):
     config_cls = BridgeChannelConfig
     canonical_name = "width.bridge"
     legacy_mode = "bridge"
@@ -130,7 +135,14 @@ class BridgeChannelPruner:
             metadata=dict(self._last_context.metadata),
         )
         plan = select_channelwise_plan(language_context, scores, self.config)
-        self._last_plan = PruningPlan(
+        self._last_plan = self._bridge_plan(plan)
+        return self._last_plan
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        return self._bridge_plan(channelwise_plan_from_selected(self._last_context, selected_ids, scores, metadata))
+
+    def _bridge_plan(self, plan: PruningPlan) -> PruningPlan:
+        return PruningPlan(
             mode="bridge",
             selected_group_ids=plan.selected_group_ids,
             pruned_group_ids=plan.pruned_group_ids,
@@ -141,7 +153,6 @@ class BridgeChannelPruner:
                 "merger_adapter_name": self.adapter.name,
             },
         )
-        return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:

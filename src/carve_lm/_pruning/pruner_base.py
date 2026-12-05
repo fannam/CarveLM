@@ -51,8 +51,7 @@ class ComponentPruner(_BasePruner):
         return set(ranked_indices[:keep_k])
 
     def prune(self, importance_scores: dict[str, list], prune_counts: dict[str, int]):
-        pruned_model = copy.deepcopy(self.model)
-        layers = self.adapter.get_layers(pruned_model)
+        layers = self.adapter.get_layers(self.model)
         attention_scores = importance_scores.get("attention", [])
         mlp_scores = importance_scores.get("mlp", [])
         num_layers = len(layers)
@@ -76,26 +75,36 @@ class ComponentPruner(_BasePruner):
         if attention_scores:
             keep_attention = self._get_keep_indices(attention_scores, num_layers - attention_prune_count)
             attention_layers_to_prune = set(range(num_layers)) - keep_attention
-            for layer_idx in attention_layers_to_prune:
-                self.adapter.set_attention_module(
-                    layers[layer_idx],
-                    self.adapter.make_identity_attention(),
-                )
-        pruned_model.config.attention_layer_to_prune = sorted(attention_layers_to_prune)
-
         mlp_layers_to_prune = set()
         if mlp_scores:
             keep_mlp = self._get_keep_indices(mlp_scores, num_layers - mlp_prune_count)
             mlp_layers_to_prune = set(range(num_layers)) - keep_mlp
-            for layer_idx in mlp_layers_to_prune:
-                self.adapter.set_mlp_module(
-                    layers[layer_idx],
-                    self.adapter.make_identity_mlp(),
-                )
-        pruned_model.config.mlp_layer_to_prune = sorted(mlp_layers_to_prune)
+        return self.prune_layers(attention=attention_layers_to_prune, mlp=mlp_layers_to_prune)
 
-        logger.info("Pruned attention layers: %s", sorted(attention_layers_to_prune))
-        logger.info("Pruned MLP layers: %s", sorted(mlp_layers_to_prune))
+    def prune_layers(self, attention=(), mlp=()):
+        """Replace exactly these sublayers with identities, no scoring involved.
+
+        ``attention`` / ``mlp``: decoder-layer indices whose attention / MLP
+        sublayer is removed. Returns a pruned copy; the input model is unchanged.
+        """
+        num_layers = len(self.adapter.get_layers(self.model))
+        attention_layers = sorted({int(idx) for idx in attention})
+        mlp_layers = sorted({int(idx) for idx in mlp})
+        for name, indices in (("attention", attention_layers), ("mlp", mlp_layers)):
+            if indices and not (0 <= indices[0] and indices[-1] < num_layers):
+                raise ValueError(f"{name} layer indices must be in [0, {num_layers - 1}].")
+
+        pruned_model = copy.deepcopy(self.model)
+        layers = self.adapter.get_layers(pruned_model)
+        for layer_idx in attention_layers:
+            self.adapter.set_attention_module(layers[layer_idx], self.adapter.make_identity_attention())
+        for layer_idx in mlp_layers:
+            self.adapter.set_mlp_module(layers[layer_idx], self.adapter.make_identity_mlp())
+        pruned_model.config.attention_layer_to_prune = attention_layers
+        pruned_model.config.mlp_layer_to_prune = mlp_layers
+
+        logger.info("Pruned attention layers: %s", attention_layers)
+        logger.info("Pruned MLP layers: %s", mlp_layers)
         return pruned_model
 
 
@@ -168,6 +177,24 @@ class DepthBlockPruner(_BasePruner):
             num_blocks_to_prune=num_block_to_prune,
             block_size=block_size,
         )
+        pruned_model = self.prune_layers(layers_to_prune)
+        pruned_model.config.block_start_indices_to_prune = block_start_indices
+        pruned_model.config.pruned_block_size = block_size
+        return pruned_model
+
+    def prune_layers(self, layer_indices):
+        """Delete exactly these decoder layers (any set, contiguous or not), no scoring involved.
+
+        Kept layers are renumbered and per-layer config lists remapped. Returns a
+        pruned copy; the input model is unchanged.
+        """
+        layers_to_prune = sorted({int(idx) for idx in layer_indices})
+        if not layers_to_prune:
+            raise ValueError("layer_indices must name at least one layer.")
+        if layers_to_prune[0] < 0 or layers_to_prune[-1] >= self.original_num_layers:
+            raise ValueError(f"Layer indices must be in [0, {self.original_num_layers - 1}].")
+        if len(layers_to_prune) == self.original_num_layers:
+            raise ValueError("Cannot remove every decoder layer.")
 
         pruned_model = copy.deepcopy(self.original_model)
         layers = self.adapter.get_layers(pruned_model)
@@ -178,7 +205,5 @@ class DepthBlockPruner(_BasePruner):
         kept_indices = [idx for idx in range(self.original_num_layers) if idx not in removed]
         reindex_kept_layers(pruned_model, self.adapter.get_layers(pruned_model), kept_indices)
         self.adapter.set_num_hidden_layers(pruned_model.config, len(kept_indices))
-        pruned_model.config.block_start_indices_to_prune = block_start_indices
         pruned_model.config.block_layers_to_prune = layers_to_prune
-        pruned_model.config.pruned_block_size = block_size
         return pruned_model

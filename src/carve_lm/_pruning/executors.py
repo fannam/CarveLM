@@ -18,75 +18,101 @@ def select_blockwise_plan(
     scores: dict[str, float],
     config: WidthGroupConfig,
 ) -> PruningPlan:
-    attention_groups = filter_groups_by_layers(
-        context.groups,
-        family="attention",
-        layer_indices=config.attention_layers,
-    )
-    mlp_groups = filter_groups_by_layers(
-        context.groups,
-        family="mlp",
-        layer_indices=config.mlp_layers,
-    )
+    """Apply ``config``'s policy to ``scores`` (higher = more important).
 
-    if config.global_pruning:
-        candidate_groups = tuple(attention_groups) + tuple(mlp_groups)
+    ``config.scope`` decides which units compete with each other:
+
+    * ``"family"``: attention groups across all selected layers compete with each
+      other, and MLP neurons with each other (``pruning_ratio`` per family);
+    * ``"global"``: attention groups and MLP neurons compete in one pool;
+    * ``"layer"``: each layer's attention groups, and each layer's MLP neurons,
+      lose the same fraction (uniform per-layer width).
+
+    ``min_keep_per_layer`` is enforced in every scope.
+    """
+    attention_groups = tuple(
+        filter_groups_by_layers(context.groups, family="attention", layer_indices=config.attention_layers)
+    )
+    mlp_groups = tuple(filter_groups_by_layers(context.groups, family="mlp", layer_indices=config.mlp_layers))
+
+    if config.scope == "global":
+        pools = [(attention_groups + mlp_groups, config.ratio_for("attention"))]
+    elif config.scope == "family":
+        pools = [(attention_groups, config.ratio_for("attention")), (mlp_groups, config.ratio_for("mlp"))]
+    else:
+        buckets = defaultdict(list)
+        for group in attention_groups + mlp_groups:
+            buckets[(group.family, group.layer_idx)].append(group)
+        pools = [(tuple(groups), config.ratio_for(family)) for (family, _), groups in sorted(buckets.items())]
+
+    pruned_group_ids: list[str] = []
+    for candidate_groups, ratio in pools:
         target_prune_count = min(
-            int(math.floor(len(candidate_groups) * config.pruning_ratio)),
+            int(math.floor(len(candidate_groups) * ratio)),
             _max_prunable(candidate_groups, min_keep_per_layer=config.min_keep_per_layer),
         )
-        pruned_group_ids = _greedy_prune(
-            candidate_groups,
-            scores=scores,
-            target_prune_count=target_prune_count,
-            min_keep_per_layer=config.min_keep_per_layer,
+        pruned_group_ids.extend(
+            _greedy_prune(
+                candidate_groups,
+                scores=scores,
+                target_prune_count=target_prune_count,
+                min_keep_per_layer=config.min_keep_per_layer,
+            )
         )
-    else:
-        pruned_group_ids = []
-        for candidate_groups in (attention_groups, mlp_groups):
-            target_prune_count = min(
-                int(math.floor(len(candidate_groups) * config.pruning_ratio)),
-                _max_prunable(candidate_groups, min_keep_per_layer=config.min_keep_per_layer),
-            )
-            pruned_group_ids.extend(
-                _greedy_prune(
-                    candidate_groups,
-                    scores=scores,
-                    target_prune_count=target_prune_count,
-                    min_keep_per_layer=config.min_keep_per_layer,
-                )
-            )
 
-    pruned_group_id_set = set(pruned_group_ids)
-    selected_group_ids = tuple(
-        group.group_id for group in context.groups if group.group_id not in pruned_group_id_set
-    )
-    selected_attention_groups_by_layer = defaultdict(list)
-    selected_mlp_neurons_by_layer = defaultdict(list)
-    for group in context.groups:
-        if group.group_id in pruned_group_id_set:
-            continue
-        if group.family == "attention" and group.layer_idx is not None:
-            selected_attention_groups_by_layer[group.layer_idx].append(group.local_idx)
-        if group.family == "mlp" and group.layer_idx is not None:
-            selected_mlp_neurons_by_layer[group.layer_idx].append(group.local_idx)
-    return PruningPlan(
-        mode="block",
-        selected_group_ids=selected_group_ids,
-        pruned_group_ids=tuple(sorted(pruned_group_id_set)),
-        scores=_plan_scores(context, scores),
+    pruned = set(pruned_group_ids)
+    selected_ids = tuple(group.group_id for group in context.groups if group.group_id not in pruned)
+    return blockwise_plan_from_selected(
+        context,
+        selected_ids,
+        scores,
         metadata={
-            "global_pruning": config.global_pruning,
+            "selection": "policy",
+            "scope": config.scope,
+            "pruning_ratio": config.pruning_ratio,
             "attention_layers": list(config.attention_layers or []),
             "mlp_layers": list(config.mlp_layers or []),
             "min_keep_per_layer": config.min_keep_per_layer,
+        },
+    )
+
+
+def blockwise_plan_from_selected(
+    context: DiscoveryContext,
+    selected_ids,
+    scores: dict[str, float],
+    metadata: dict | None = None,
+) -> PruningPlan:
+    """Plan that keeps exactly ``selected_ids`` (attention groups / MLP neurons)."""
+    selected_set = set(selected_ids)
+    kept_attention = defaultdict(list)
+    kept_mlp = defaultdict(list)
+    for group in context.groups:
+        if group.group_id not in selected_set:
+            continue
+        if group.family == "attention" and group.layer_idx is not None:
+            kept_attention[group.layer_idx].append(group.local_idx)
+        if group.family == "mlp" and group.layer_idx is not None:
+            kept_mlp[group.layer_idx].append(group.local_idx)
+    for layer in context.layer_metadata:
+        if not kept_attention.get(layer.layer_idx):
+            raise ValueError(f"Layer {layer.layer_idx} must keep at least one attention group.")
+        if not kept_mlp.get(layer.layer_idx):
+            raise ValueError(f"Layer {layer.layer_idx} must keep at least one MLP neuron.")
+    return PruningPlan(
+        mode="block",
+        selected_group_ids=tuple(group.group_id for group in context.groups if group.group_id in selected_set),
+        pruned_group_ids=tuple(
+            sorted(group.group_id for group in context.groups if group.group_id not in selected_set)
+        ),
+        scores=_plan_scores(context, scores),
+        metadata={
+            **(metadata or {}),
             "selected_attention_groups_by_layer": {
-                str(layer_idx): sorted(indices)
-                for layer_idx, indices in selected_attention_groups_by_layer.items()
+                str(layer_idx): sorted(indices) for layer_idx, indices in kept_attention.items()
             },
             "selected_mlp_neurons_by_layer": {
-                str(layer_idx): sorted(indices)
-                for layer_idx, indices in selected_mlp_neurons_by_layer.items()
+                str(layer_idx): sorted(indices) for layer_idx, indices in kept_mlp.items()
             },
         },
     )
@@ -97,6 +123,8 @@ def select_channelwise_plan(
     scores: dict[str, float],
     config: WidthChannelConfig,
 ) -> PruningPlan:
+    """Keep the highest-scoring channel bundles; the kept hidden size is rounded
+    down to a multiple of ``config.round_to`` (default: the number of attention heads)."""
     if any(group.family != "channel" for group in context.groups):
         raise ValueError("Channel-wise selection requires a channel discovery context.")
 
@@ -117,41 +145,44 @@ def select_channelwise_plan(
         context.groups,
         key=lambda group: (-scores.get(group.group_id, 0.0), group.group_id),
     )
-    selected_group_ids = tuple(group.group_id for group in ranked[:keep_group_count])
-    selected_group_id_set = set(selected_group_ids)
-    pruned_group_ids = tuple(
-        group.group_id for group in context.groups if group.group_id not in selected_group_id_set
+    selected_ids = [group.group_id for group in ranked[:keep_group_count]]
+    return channelwise_plan_from_selected(
+        context, selected_ids, scores, metadata={"selection": "policy", "round_to": round_to}
     )
-    selected_groups = [group for group in context.groups if group.group_id in selected_group_id_set]
-    target_hidden_size = sum(group.width for group in selected_groups)
-    selected_residual_indices = sorted(
-        {
-            index
-            for group in selected_groups
-            for index in group.metadata["residual_indices"]
-        }
+
+
+def channelwise_plan_from_selected(
+    context: DiscoveryContext,
+    selected_ids,
+    scores: dict[str, float],
+    metadata: dict | None = None,
+) -> PruningPlan:
+    """Plan that keeps exactly the channel bundles ``selected_ids``."""
+    if any(group.family != "channel" for group in context.groups):
+        raise ValueError("Channel-wise selection requires a channel discovery context.")
+    selected_set = set(selected_ids)
+    selected_groups = sorted(
+        (group for group in context.groups if group.group_id in selected_set), key=lambda group: group.local_idx
     )
-    selected_kv_indices = sorted(
-        {
-            index
-            for group in selected_groups
-            for index in group.metadata["kv_indices"]
-        }
-    )
+    if not selected_groups:
+        raise ValueError("Channel-wise pruning must keep at least one channel bundle.")
     return PruningPlan(
         mode="channel",
-        selected_group_ids=tuple(
-            group.group_id for group in sorted(selected_groups, key=lambda group: group.local_idx)
-        ),
-        pruned_group_ids=pruned_group_ids,
+        selected_group_ids=tuple(group.group_id for group in selected_groups),
+        pruned_group_ids=tuple(group.group_id for group in context.groups if group.group_id not in selected_set),
         scores=_plan_scores(context, scores),
         metadata={
-            "target_hidden_size": target_hidden_size,
-            "round_to": round_to,
+            "round_to": None,
+            **(metadata or {}),
+            "target_hidden_size": sum(group.width for group in selected_groups),
             "selected_channel_count": len(selected_groups),
-            "selected_channel_indices": sorted(group.local_idx for group in selected_groups),
-            "selected_residual_indices": selected_residual_indices,
-            "selected_kv_indices": selected_kv_indices,
+            "selected_channel_indices": [group.local_idx for group in selected_groups],
+            "selected_residual_indices": sorted(
+                {index for group in selected_groups for index in group.metadata["residual_indices"]}
+            ),
+            "selected_kv_indices": sorted(
+                {index for group in selected_groups for index in group.metadata["kv_indices"]}
+            ),
         },
     )
 
@@ -200,6 +231,7 @@ def build_layerwise_plan(
     group_prefix: str = "layer",
     num_layers: int | None = None,
 ) -> PruningPlan:
+    """Apply ``config.keep_strategy`` to choose ``config.target_num_layers`` layers."""
     if num_layers is None:
         num_layers = len(adapter.get_layers(model))
     selected_layer_indices = select_layer_indices(
@@ -208,20 +240,43 @@ def build_layerwise_plan(
         config.keep_strategy,
         layer_scores,
     )
+    return layerwise_plan_from_selected(
+        num_layers,
+        selected_layer_indices,
+        layer_scores,
+        group_prefix=group_prefix,
+        metadata={"selection": "policy", "keep_strategy": config.keep_strategy},
+    )
+
+
+def layerwise_plan_from_selected(
+    num_layers: int,
+    selected_layer_indices,
+    layer_scores=None,
+    *,
+    group_prefix: str = "layer",
+    metadata: dict | None = None,
+) -> PruningPlan:
+    """Plan that keeps exactly the layers ``selected_layer_indices`` (in model order)."""
+    selected_layer_indices = tuple(sorted({int(idx) for idx in selected_layer_indices}))
+    if not selected_layer_indices:
+        raise ValueError("Depth pruning must keep at least one layer.")
+    if selected_layer_indices[0] < 0 or selected_layer_indices[-1] >= num_layers:
+        raise ValueError(f"Layer indices must be in [0, {num_layers - 1}].")
     selected = set(selected_layer_indices)
     pruned_layer_indices = tuple(idx for idx in range(num_layers) if idx not in selected)
     scores = {}
-    if layer_scores is not None:
+    if layer_scores:
         values = layer_scores if isinstance(layer_scores, dict) else dict(enumerate(layer_scores))
-        scores = {f"{group_prefix}.{idx}": float(values[idx]) for idx in range(num_layers)}
+        scores = {f"{group_prefix}.{idx}": float(values[idx]) for idx in range(num_layers) if idx in values}
     return PruningPlan(
         mode="layer",
         selected_group_ids=tuple(f"{group_prefix}.{idx}" for idx in selected_layer_indices),
         pruned_group_ids=tuple(f"{group_prefix}.{idx}" for idx in pruned_layer_indices),
         scores=scores,
         metadata={
-            "target_num_layers": config.target_num_layers,
-            "keep_strategy": config.keep_strategy,
+            **(metadata or {}),
+            "target_num_layers": len(selected_layer_indices),
             "selected_layer_indices": list(selected_layer_indices),
             "pruned_layer_indices": list(pruned_layer_indices),
         },

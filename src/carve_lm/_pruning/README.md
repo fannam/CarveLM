@@ -160,13 +160,21 @@ So the actual target is
 The pruning plan is built greedily by iterating groups in ascending score order and pruning a group only if its
 family-layer bucket still has more than `m` survivors left.
 
-If `global_pruning = False`, this greedy rule is applied separately to:
+`scope` decides which units share one candidate set `C` (each with its own `r`):
 
-- all attention groups in the requested `attention_layers`,
-- all MLP groups in the requested `mlp_layers`.
+- `scope = "family"` (default): all attention groups in `attention_layers`, and separately all MLP groups in
+  `mlp_layers`, ranked across layers;
+- `scope = "global"`: attention and MLP groups in one set (one `r`);
+- `scope = "layer"`: every `(family, layer)` bucket on its own, so each layer loses `floor(r n_{f,l})` units.
 
-If `global_pruning = True`, both families are merged into one candidate set before sorting, but the per-layer
-minimum-keep constraint is still enforced independently for each `(family, layer)` bucket.
+`pruning_ratio` may be `{"attention": r_a, "mlp": r_m}` (not with `"global"`); a missing family uses `r = 0`.
+In every scope the per-layer minimum-keep constraint holds for each `(family, layer)` bucket.
+
+### Explicit selection
+
+`WidthGroupPruner.select_groups(keep=...)` / `select_groups(prune=...)` skips all of the above and keeps exactly
+the given groups; it only checks that the ids exist and every layer keeps at least one attention group and one MLP
+neuron. `width.channel` and `depth.layer` accept the same call (depth: layer indices or `layer.<i>` ids).
 
 ### Execution
 

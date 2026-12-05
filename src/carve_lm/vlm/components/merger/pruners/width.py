@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import torch
 
+from carve_lm._pruning.selection import ExplicitSelectionMixin
 from carve_lm._pruning.types import (
     DiscoveryContext,
     LayerMetadata,
@@ -19,7 +20,7 @@ from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
 
 @PRUNER_REGISTRY.register("width")
-class WidthPruner:
+class WidthPruner(ExplicitSelectionMixin):
     config_cls = WidthConfig
     canonical_name = "width"
     legacy_mode = "intermediate"
@@ -172,22 +173,29 @@ class WidthPruner:
             context.groups,
             key=lambda group: (-scores.get(group.group_id, 0.0), group.group_id),
         )
-        selected_groups = sorted(ranked[:keep_count], key=lambda group: group.local_idx)
-        selected_ids = tuple(group.group_id for group in selected_groups)
-        selected_id_set = set(selected_ids)
-        pruned_ids = tuple(group.group_id for group in context.groups if group.group_id not in selected_id_set)
-        selected_indices = [group.local_idx for group in selected_groups]
-        self._last_plan = PruningPlan(
+        selected_ids = [group.group_id for group in ranked[:keep_count]]
+        self._last_plan = self._plan_from_selected(selected_ids, scores, {"selection": "policy"})
+        return self._last_plan
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        context = self._last_context
+        selected_set = set(selected_ids)
+        selected_groups = sorted(
+            (group for group in context.groups if group.group_id in selected_set), key=lambda group: group.local_idx
+        )
+        if not selected_groups:
+            raise ValueError("Merger pruning must keep at least one intermediate channel.")
+        return PruningPlan(
             mode="intermediate",
-            selected_group_ids=selected_ids,
-            pruned_group_ids=pruned_ids,
+            selected_group_ids=tuple(group.group_id for group in selected_groups),
+            pruned_group_ids=tuple(group.group_id for group in context.groups if group.group_id not in selected_set),
             scores={group.group_id: float(scores.get(group.group_id, 0.0)) for group in context.groups},
             metadata={
-                "target_num_channels": keep_count,
-                "selected_intermediate_indices": selected_indices,
+                **metadata,
+                "target_num_channels": len(selected_groups),
+                "selected_intermediate_indices": [group.local_idx for group in selected_groups],
             },
         )
-        return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self.config is None:

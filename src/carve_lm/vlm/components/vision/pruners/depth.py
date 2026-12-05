@@ -1,6 +1,11 @@
 from __future__ import annotations
 
-from carve_lm._pruning.executors import build_layerwise_plan, kept_layer_indices_from_plan
+from carve_lm._pruning.executors import (
+    build_layerwise_plan,
+    kept_layer_indices_from_plan,
+    layerwise_plan_from_selected,
+)
+from carve_lm._pruning.selection import ExplicitSelectionMixin
 from carve_lm._pruning.types import DiscoveryContext, LayerMetadata, PruningPlan, PruningResult
 
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
@@ -11,7 +16,7 @@ from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
 
 @PRUNER_REGISTRY.register("depth.layer")
-class DepthLayerPruner:
+class DepthLayerPruner(ExplicitSelectionMixin):
     config_cls = DepthLayerConfig
     canonical_name = "depth.layer"
     legacy_mode = "layer"
@@ -81,6 +86,22 @@ class DepthLayerPruner:
             num_layers=len(self.adapter.get_blocks(self.model)),
         )
         return self._last_plan
+
+    def _num_layers(self) -> int:
+        return len(self.adapter.get_blocks(self.model))
+
+    def _candidate_group_ids(self) -> tuple[str, ...]:
+        return tuple(f"vision.layer.{idx}" for idx in range(self._num_layers()))
+
+    def _normalize_group_id(self, group_id) -> str:
+        return f"vision.layer.{group_id}" if isinstance(group_id, int) else str(group_id)
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        indices = [int(group_id.rsplit(".", 1)[1]) for group_id in selected_ids]
+        layer_scores = {int(key.rsplit(".", 1)[1]): value for key, value in scores.items()} if scores else None
+        return layerwise_plan_from_selected(
+            self._num_layers(), indices, layer_scores, group_prefix="vision.layer", metadata=metadata
+        )
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:

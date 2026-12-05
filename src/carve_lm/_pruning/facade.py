@@ -11,19 +11,29 @@ from .executors import (
     apply_blockwise_plan,
     apply_channelwise_plan,
     apply_layerwise_plan,
+    blockwise_plan_from_selected,
     build_layerwise_plan,
+    channelwise_plan_from_selected,
+    layerwise_plan_from_selected,
     select_blockwise_plan,
     select_channelwise_plan,
 )
 from .manifest import MANIFEST_FILENAME, build_manifest, load_pruned_result, save_pruned_result
+from .selection import ExplicitSelectionMixin
 from .types import DiscoveryContext, PruningPlan, PruningResult
 
 
-class _BaseStructuredPruner:
+class _BaseStructuredPruner(ExplicitSelectionMixin):
     """Shared ``discover → estimate → select → apply`` workflow.
 
+    Each step can be driven by the user: ``estimate`` uses the configured
+    estimator, but ``select(scores)`` accepts any scores; ``select`` applies the
+    configured policy, but ``select_groups(keep=/prune=)`` takes an explicit
+    choice; ``apply`` accepts any plan.
+
     Subclasses provide the mode-specific steps through ``_discover``,
-    ``_select_plan`` and ``_apply_plan``.
+    ``_select_plan``, ``_plan_from_selected``, ``_candidate_group_ids`` and
+    ``_apply_plan``.
     """
 
     config_cls = None
@@ -58,11 +68,6 @@ class _BaseStructuredPruner:
     # -- workflow ------------------------------------------------------------
     def discover(self, example_batch=None) -> DiscoveryContext:
         self._last_context = self._discover(example_batch)
-        return self._last_context
-
-    def _ensure_context(self) -> DiscoveryContext:
-        if self._last_context is None:
-            self.discover()
         return self._last_context
 
     def estimate(self, dataloader) -> dict[str, float]:
@@ -154,6 +159,9 @@ class WidthGroupPruner(_BaseStructuredPruner):
     def _select_plan(self, scores) -> PruningPlan:
         return select_blockwise_plan(self._last_context, scores, self.config)
 
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        return blockwise_plan_from_selected(self._last_context, selected_ids, scores, metadata)
+
     def _apply_plan(self, plan: PruningPlan):
         return apply_blockwise_plan(self.model, self.adapter, self._last_context, plan, self.config)
 
@@ -173,6 +181,9 @@ class WidthChannelPruner(_BaseStructuredPruner):
 
     def _select_plan(self, scores) -> PruningPlan:
         return select_channelwise_plan(self._last_context, scores, self.config)
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        return channelwise_plan_from_selected(self._last_context, selected_ids, scores, metadata)
 
     def _apply_plan(self, plan: PruningPlan):
         return apply_channelwise_plan(self.model, self.adapter, self._last_context, plan, self.config)
@@ -218,6 +229,20 @@ class DepthLayerPruner(_BaseStructuredPruner):
         self._ensure_context()
         self._last_plan = build_layerwise_plan(self.model, self.adapter, self.config, layer_scores)
         return self._last_plan
+
+    def _num_layers(self) -> int:
+        return len(self.adapter.get_layers(self.model))
+
+    def _candidate_group_ids(self) -> tuple[str, ...]:
+        return tuple(f"layer.{idx}" for idx in range(self._num_layers()))
+
+    def _normalize_group_id(self, group_id) -> str:
+        return f"layer.{group_id}" if isinstance(group_id, int) else str(group_id)
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        indices = [int(group_id.rsplit(".", 1)[1]) for group_id in selected_ids]
+        layer_scores = {int(key.rsplit(".", 1)[1]): value for key, value in scores.items()} if scores else None
+        return layerwise_plan_from_selected(self._num_layers(), indices, layer_scores, metadata=metadata)
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if plan is None and self._last_plan is None:

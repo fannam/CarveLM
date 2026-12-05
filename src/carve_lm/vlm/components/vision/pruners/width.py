@@ -4,6 +4,7 @@ from collections.abc import Mapping
 
 import torch
 
+from carve_lm._pruning.selection import ExplicitSelectionMixin
 from carve_lm._pruning.types import (
     DiscoveryContext,
     LayerMetadata,
@@ -383,7 +384,7 @@ class WidthPruner:
 
 
 @PRUNER_REGISTRY.register("width.channel")
-class WidthChannelPruner(WidthPruner):
+class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
     config_cls = WidthChannelConfig
     canonical_name = "width.channel"
     legacy_mode = "channel"
@@ -609,31 +610,40 @@ class WidthChannelPruner(WidthPruner):
             context.groups,
             key=lambda group: (-scores.get(group.group_id, 0.0), group.group_id),
         )
-        selected_groups = sorted(ranked[:keep_group_count], key=lambda group: group.local_idx)
-        selected_ids = tuple(group.group_id for group in selected_groups)
-        selected_id_set = set(selected_ids)
-        pruned_ids = tuple(group.group_id for group in context.groups if group.group_id not in selected_id_set)
+        selected_ids = [group.group_id for group in ranked[:keep_group_count]]
+        self._last_plan = self._plan_from_selected(
+            selected_ids, scores, {"selection": "policy", "round_to": round_to}
+        )
+        return self._last_plan
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        context = self._last_context
+        selected_set = set(selected_ids)
+        selected_groups = sorted(
+            (group for group in context.groups if group.group_id in selected_set), key=lambda group: group.local_idx
+        )
+        if not selected_groups:
+            raise ValueError("Vision channel pruning must keep at least one channel bundle.")
         selected_channel_indices = [group.local_idx for group in selected_groups]
         selected_residual_indices = self._residual_indices(
             num_heads=context.num_attention_heads,
             head_dim=context.head_dim,
             channel_indices=selected_channel_indices,
         )
-
-        self._last_plan = PruningPlan(
+        return PruningPlan(
             mode="channel",
-            selected_group_ids=selected_ids,
-            pruned_group_ids=pruned_ids,
+            selected_group_ids=tuple(group.group_id for group in selected_groups),
+            pruned_group_ids=tuple(group.group_id for group in context.groups if group.group_id not in selected_set),
             scores={group.group_id: float(scores.get(group.group_id, 0.0)) for group in context.groups},
             metadata={
+                "round_to": None,
+                **metadata,
                 "target_hidden_size": len(selected_residual_indices),
-                "round_to": round_to,
                 "selected_channel_count": len(selected_groups),
                 "selected_channel_indices": selected_channel_indices,
                 "selected_residual_indices": selected_residual_indices,
             },
         )
-        return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         plan = self._last_plan if plan is None else plan
