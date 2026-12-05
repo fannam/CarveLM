@@ -27,6 +27,17 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
   granularity and scheme, supports `act_order`, and raises instead of silently
   skipping error compensation when the Hessian is singular.
 
+### Added
+
+- `QuantizedLinear` runs a real INT8 matmul (`torch._int_mm`) for symmetric
+  W8A8 per-channel/per-tensor layers on CUDA (`layer.kernel == "int8_mm"`).
+  Combine with `torch.compile` for a speedup over fp16 (2.5–2.7× at 256+
+  tokens on a 4096×4096 layer, RTX 5070). Other formats still dequantize on
+  the fly (`"simulated"`) and the README now says so.
+- `set_dequantized_cache(model)` / `QuantizedLinear.cache_dequantized` keep a
+  dequantized weight for repeated simulated inference.
+- `get_quantization_summary` reports each layer's kernel.
+
 ### Security
 
 - Pruned and quantized models are saved as `model.safetensors` /

@@ -15,11 +15,25 @@ from .functional import (
     unpack_int4,
 )
 
+# torch._int_mm needs more than 16 rows; smaller batches (e.g. decoding) are padded up to this.
+_INT_MM_MIN_ROWS = 17
+
 
 class QuantizedLinear(nn.Module):
     """
     Drop-in replacement for nn.Linear holding quantized weights (INT8 / INT4 packed).
     Supports symmetric/asymmetric quantization across per-channel, per-group, and per-tensor granularities.
+
+    Two forward kernels exist (see :attr:`kernel`):
+
+    * ``"int8_mm"``: real integer matmul through ``torch._int_mm``. Used for
+      symmetric W8A8 (``bits=8, act_bits=8``) per-channel/per-tensor layers on
+      CUDA whose feature sizes are multiples of 8.
+    * ``"simulated"``: everything else. The weight is dequantized to the
+      activation dtype and a regular float matmul runs. This saves storage, not
+      compute; it is usually *slower* than the original ``nn.Linear``. Set
+      :attr:`cache_dequantized` (or call :func:`set_dequantized_cache`) to keep one
+      dequantized copy around for repeated inference.
     """
 
     def __init__(
@@ -94,6 +108,9 @@ class QuantizedLinear(nn.Module):
             self.bias = nn.Parameter(torch.zeros(out_features, dtype=dtype, device=device))
         else:
             self.register_parameter("bias", None)
+
+        self.cache_dequantized = False
+        self._dequantized_cache: torch.Tensor | None = None
 
     @classmethod
     def from_float(
@@ -171,6 +188,7 @@ class QuantizedLinear(nn.Module):
         """
         if tuple(q.shape) != self.weight_shape:
             raise ValueError(f"q must have shape {self.weight_shape}, got {tuple(q.shape)}")
+        self._dequantized_cache = None
         if self.pack_weights:
             self.qweight.copy_(pack_int4(q))
         else:
@@ -232,23 +250,76 @@ class QuantizedLinear(nn.Module):
                 linear.bias.copy_(self.bias)
         return linear
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        w_dequant = self.dequantize_weight(dtype=x.dtype)
+    @property
+    def supports_int8_mm(self) -> bool:
+        """Whether this layer's format can use the integer matmul kernel (on CUDA)."""
+        return (
+            self.bits == 8
+            and self.act_bits == 8
+            and self.scheme == QuantScheme.SYMMETRIC
+            and self.granularity in (QuantGranularity.PER_CHANNEL, QuantGranularity.PER_TENSOR)
+            and not self.pack_weights
+            and self.in_features % 8 == 0
+            and self.out_features % 8 == 0
+        )
 
+    @property
+    def kernel(self) -> str:
+        """``"int8_mm"`` if forward runs an integer matmul, otherwise ``"simulated"``."""
+        return "int8_mm" if self.supports_int8_mm and self.qweight.is_cuda else "simulated"
+
+    def _load_from_state_dict(self, *args, **kwargs):
+        self._dequantized_cache = None
+        super()._load_from_state_dict(*args, **kwargs)
+
+    def _weight_for(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.cache_dequantized:
+            self._dequantized_cache = None
+            return self.dequantize_weight(dtype=x.dtype)
+        cached = self._dequantized_cache
+        if cached is None or cached.dtype != x.dtype or cached.device != self.qweight.device:
+            cached = self.dequantize_weight(dtype=x.dtype)
+            self._dequantized_cache = cached
+        return cached
+
+    def _forward_int8_mm(self, x: torch.Tensor) -> torch.Tensor:
+        """Symmetric per-token INT8 activations x per-channel INT8 weights via ``torch._int_mm``.
+
+        Same arithmetic as the simulated W8A8 path (identical integer values), but
+        the matmul runs in int32. In eager mode the elementwise quantize/rescale
+        passes cost about as much as the matmul saves; wrap the model in
+        ``torch.compile`` to fuse them.
+        """
+        leading_shape = x.shape[:-1]
+        x2d = x.reshape(-1, self.in_features)
+        x_scale = x2d.abs().amax(dim=-1, keepdim=True).float().clamp_(min=1e-8).div_(127.0)
+        x_q = (x2d.float() / x_scale).round_().clamp_(-127, 127).to(torch.int8)
+        rows = x_q.shape[0]
+        if rows < _INT_MM_MIN_ROWS:
+            x_q = torch.cat([x_q, x_q.new_zeros(_INT_MM_MIN_ROWS - rows, self.in_features)])
+        # qweight is (out, in) row-major; its transpose view is the layout cuBLASLt wants.
+        acc = torch._int_mm(x_q, self.qweight.t())[:rows]
+        out = (acc * x_scale).mul_(self.scales.reshape(1, -1).float()).to(x.dtype)
+        if self.bias is not None:
+            out = out + self.bias.to(x.dtype)
+        return out.reshape(*leading_shape, self.out_features)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
         x = x / self.input_scale.to(dtype=x.dtype)
+        if self.kernel == "int8_mm":
+            return self._forward_int8_mm(x)
 
         if self.act_bits is not None:
-            # Dynamic activation quantization (e.g. W8A8)
+            # Simulated dynamic activation quantization (e.g. W8A8 off CUDA).
             x_q, x_scale = dynamic_quantize_activation(
                 x,
                 bits=self.act_bits,
                 per_token=True,
                 symmetric=True,
             )
-            # Reconstruct simulated dynamic activations
             x = x_q.to(x.dtype) * x_scale.to(x.dtype)
 
-        return F.linear(x, w_dequant, self.bias)
+        return F.linear(x, self._weight_for(x), self.bias)
 
     def extra_repr(self) -> str:
         s = f"in_features={self.in_features}, out_features={self.out_features}, bits={self.bits}"
@@ -261,4 +332,22 @@ class QuantizedLinear(nn.Module):
             s += ", packed=True"
         if self.bias is None:
             s += ", bias=False"
+        s += f", kernel={self.kernel}"
         return s
+
+
+def set_dequantized_cache(model: nn.Module, enabled: bool = True) -> int:
+    """Turn the dequantized-weight cache on or off for every simulated ``QuantizedLinear``.
+
+    With the cache on, each layer keeps one float copy of its weight, trading the
+    memory saving of quantization for faster repeated forwards. Returns the
+    number of layers changed.
+    """
+    count = 0
+    for module in model.modules():
+        if isinstance(module, QuantizedLinear):
+            module.cache_dequantized = enabled
+            if not enabled:
+                module._dequantized_cache = None
+            count += 1
+    return count

@@ -139,6 +139,17 @@ reloaded = load_quantized("artifacts/llama_int4", base_model=model)
 
 For multimodal models, `carve_lm.vlm.quantization.quantize_vlm` supports component-level selection (`language`, `vision`, `merger`).
 
+### What quantization does and does not speed up
+
+Quantized layers are `QuantizedLinear` modules. Each reports the kernel it runs
+(`layer.kernel`, also listed by `get_quantization_summary`):
+
+| Format | Kernel | Effect |
+|--------|--------|--------|
+| Symmetric W8A8 (`bits=8, act_bits=8`), per-channel or per-tensor, CUDA, feature sizes divisible by 8 (SmoothQuant's default) | `int8_mm`: real INT8 matmul via `torch._int_mm` | Smaller weights. **Faster only under `torch.compile`**: on an RTX 5070, a 4096×4096 layer ran 2.5–2.7× faster than fp16 at 256+ tokens per batch. In eager mode the activation-quantize passes cancel the gain (about fp16 speed). |
+| Everything else: weight-only INT8/INT4 (RTN, GPTQ, AWQ), per-group scales, asymmetric, CPU | `simulated`: dequantize the weight, then a float matmul | Smaller checkpoints and lower weight memory, **but slower than the original model**: every forward dequantizes the weight. Use it to measure quantized accuracy, or export to a dedicated inference engine for speed. `set_dequantized_cache(model)` keeps one float copy per layer, which recovers fp speed for repeated evaluation at the cost of the memory saving. |
+
+
 ## Tri-level Framework
 
 Pruning operates at three independent levels:

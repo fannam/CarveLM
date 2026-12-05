@@ -25,6 +25,7 @@ from ..._quantization import (
     get_quantization_summary,
     load_quantized,
     save_quantized,
+    set_dequantized_cache,
 )
 
 LLM_DEFAULT_TARGET_MODULES = (
@@ -84,6 +85,7 @@ __all__ = [
     "QuantScheme",
     "QuantizationResult",
     "QuantizedLinear",
+    "set_dequantized_cache",
     "RTNQuantizer",
     "SmoothQuantConfig",
     "SmoothQuantQuantizer",
