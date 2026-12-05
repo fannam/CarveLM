@@ -52,7 +52,7 @@ def test_synthetic_qwen_bridge_pruner_persistence_roundtrip(model_name, factory,
 
     save_dir = tmp_path / f"{model_name}_bridge"
     pruner.save_pruned(save_dir, result)
-    loaded = BridgeChannelPruner.load_pruned(save_dir, device="cpu")
+    loaded = BridgeChannelPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
 
     assert_roundtrip_logits(result, loaded)
     manifest = json.loads((save_dir / "vlm_merger_pruner_manifest.json").read_text(encoding="utf-8"))
@@ -81,7 +81,7 @@ def test_synthetic_qwen_vision_pruner_persistence_roundtrip(model_name, factory,
 
     save_dir = tmp_path / f"{model_name}_vision"
     pruner.save_pruned(save_dir, result)
-    loaded = VisionWidthChannelPruner.load_pruned(save_dir, device="cpu")
+    loaded = VisionWidthChannelPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
 
     assert_roundtrip_logits(result, loaded)
     manifest = json.loads((save_dir / "vlm_vision_pruner_manifest.json").read_text(encoding="utf-8"))
@@ -110,7 +110,7 @@ def test_synthetic_qwen_merger_pruner_persistence_roundtrip(model_name, factory,
 
     save_dir = tmp_path / f"{model_name}_merger"
     pruner.save_pruned(save_dir, result)
-    loaded = MergerWidthPruner.load_pruned(save_dir, device="cpu")
+    loaded = MergerWidthPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
 
     assert_roundtrip_logits(result, loaded)
     manifest = json.loads((save_dir / "vlm_merger_pruner_manifest.json").read_text(encoding="utf-8"))

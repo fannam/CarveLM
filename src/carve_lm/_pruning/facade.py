@@ -121,8 +121,20 @@ class _BaseStructuredPruner:
         return save_pruned_result(output_dir, result, filename=type(self)._manifest_filename)
 
     @classmethod
-    def load_pruned(cls, output_dir, device: str | None = None, dtype=None) -> PruningResult:
-        return load_pruned_result(cls, output_dir, device=device, dtype=dtype, filename=cls._manifest_filename)
+    def load_pruned(cls, output_dir, device: str | None = None, dtype=None, *, trusted_modules=()) -> PruningResult:
+        """Reload a result saved by :meth:`save_pruned`.
+
+        Only classes from ``transformers``, ``carve_lm`` and ``trusted_modules``
+        (e.g. the package defining a custom model) are imported from the manifest.
+        """
+        return load_pruned_result(
+            cls,
+            output_dir,
+            device=device,
+            dtype=dtype,
+            filename=cls._manifest_filename,
+            trusted_modules=trusted_modules,
+        )
 
 
 class WidthGroupPruner(_BaseStructuredPruner):

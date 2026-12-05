@@ -76,3 +76,24 @@ def test_load_quantized_legacy_manifest_falls_back_to_base_model_dtype(tmp_path)
     fresh = SyntheticCausalLM(config).to(torch.bfloat16)
     reloaded = load_quantized(tmp_path, base_model=fresh, device="cpu")
     assert reloaded.model.layers[0].self_attn.q_proj.scales.dtype == torch.bfloat16
+
+
+def test_quantized_weights_are_safetensors_and_legacy_pt_loads(tmp_path):
+    from carve_lm._quantization.manifest import (
+        LEGACY_QUANTIZATION_WEIGHTS_NAME,
+        QUANTIZATION_WEIGHTS_NAME,
+    )
+
+    config, cfg, quantized_model, result = _bf16_quantized_model()
+    save_quantized(quantized_model, tmp_path, config=cfg, result=result)
+    assert (tmp_path / QUANTIZATION_WEIGHTS_NAME).exists()
+
+    (tmp_path / QUANTIZATION_WEIGHTS_NAME).unlink()
+    torch.save(quantized_model.state_dict(), tmp_path / LEGACY_QUANTIZATION_WEIGHTS_NAME)
+    reloaded = load_quantized(
+        tmp_path, base_model=SyntheticCausalLM(config).to(torch.bfloat16), device="cpu"
+    )
+    for (name, expected), (_, actual) in zip(
+        quantized_model.state_dict().items(), reloaded.state_dict().items()
+    ):
+        torch.testing.assert_close(actual, expected, msg=name)

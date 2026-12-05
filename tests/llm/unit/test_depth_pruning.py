@@ -71,7 +71,7 @@ def test_importance_pruned_model_roundtrips_through_manifest(tmp_path: Path):
     expected = result.model(**sample)["logits"]
 
     pruner.save_pruned(tmp_path / "depth", result)
-    loaded = DepthLayerPruner.load_pruned(tmp_path / "depth", device="cpu")
+    loaded = DepthLayerPruner.load_pruned(tmp_path / "depth", device="cpu", trusted_modules=("tests",))
 
     assert loaded.plan.metadata["selected_layer_indices"] == [1, 4]
     torch.testing.assert_close(loaded.model(**sample)["logits"], expected)

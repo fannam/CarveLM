@@ -27,6 +27,15 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
   granularity and scheme, supports `act_order`, and raises instead of silently
   skipping error compensation when the Hessian is singular.
 
+### Security
+
+- Pruned and quantized models are saved as `model.safetensors` /
+  `quantized_model.safetensors` instead of pickled `torch.save` files. Legacy
+  `.pt` files from 0.1 still load, with `torch.load(weights_only=True)`.
+- `load_pruned` only imports classes named in a manifest from `transformers`
+  and `carve_lm`. Models defined elsewhere need
+  `load_pruned(..., trusted_modules=("my_package",))`.
+
 ### Changed
 
 - Requires `torch>=2.6` and `transformers>=5.0`.

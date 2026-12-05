@@ -7,6 +7,8 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
+from carve_lm._core.state import load_model_state, save_model_state
+
 from .config import QuantConfig
 from .modules import QuantizedLinear
 from .quantizer import QuantizationResult
@@ -14,7 +16,8 @@ from .quantizer import QuantizationResult
 logger = logging.getLogger(__name__)
 
 QUANTIZATION_MANIFEST_NAME = "quantization_manifest.json"
-QUANTIZATION_WEIGHTS_NAME = "quantized_model.pt"
+QUANTIZATION_WEIGHTS_NAME = "quantized_model.safetensors"
+LEGACY_QUANTIZATION_WEIGHTS_NAME = "quantized_model.pt"
 
 
 def save_quantized(
@@ -55,8 +58,7 @@ def save_quantized(
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
-    weights_path = save_dir / QUANTIZATION_WEIGHTS_NAME
-    torch.save(model.state_dict(), weights_path)
+    save_model_state(model, save_dir / QUANTIZATION_WEIGHTS_NAME)
 
     # If model has config and save_pretrained, also save HF config
     if hasattr(model, "config") and hasattr(model.config, "to_dict"):
@@ -119,11 +121,13 @@ def load_quantized(
         )
         setattr(parent, child_name, q_layer)
 
-    # Load weights
-    weights_path = save_dir / QUANTIZATION_WEIGHTS_NAME
-    state_dict = torch.load(weights_path, map_location=device)
-    base_model.load_state_dict(state_dict)
     base_model.to(device)
+    load_model_state(
+        base_model,
+        save_dir / QUANTIZATION_WEIGHTS_NAME,
+        legacy_path=save_dir / LEGACY_QUANTIZATION_WEIGHTS_NAME,
+        device=device,
+    )
 
     logger.info(f"Quantized model successfully loaded from {save_dir}")
     return base_model

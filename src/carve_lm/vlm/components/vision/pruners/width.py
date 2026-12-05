@@ -689,8 +689,9 @@ class WidthChannelPruner(WidthPruner):
         return save_pruned_result(output_dir, result)
 
     @classmethod
-    def load_pruned(cls, output_dir, device: str | None = None, dtype=None) -> PruningResult:
-        return load_pruned_result(cls, output_dir, device=device, dtype=dtype)
+    def load_pruned(cls, output_dir, device: str | None = None, dtype=None, *, trusted_modules=()) -> PruningResult:
+        """Reload a saved pruning result; see ``carve_lm._pruning.manifest.load_pruned_result``."""
+        return load_pruned_result(cls, output_dir, device=device, dtype=dtype, trusted_modules=trusted_modules)
 
 
 def _build_layer_metadata(model, adapter: BaseVisionAdapter, block_idx: int) -> LayerMetadata:

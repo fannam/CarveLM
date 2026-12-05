@@ -520,7 +520,7 @@ def test_blockwise_persistence_roundtrip_recreates_logits_and_manifest(tmp_path:
     save_dir = tmp_path / "block"
     pruner.save_pruned(save_dir, result)
 
-    loaded = WidthGroupPruner.load_pruned(save_dir, device="cpu")
+    loaded = WidthGroupPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
     actual_logits = loaded.model(**sample)["logits"]
     torch.testing.assert_close(actual_logits, expected_logits)
 
@@ -552,7 +552,7 @@ def test_channelwise_persistence_roundtrip_recreates_logits_and_indices(tmp_path
     save_dir = tmp_path / "channel"
     pruner.save_pruned(save_dir, result)
 
-    loaded = WidthChannelPruner.load_pruned(save_dir, device="cpu")
+    loaded = WidthChannelPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
     actual_logits = loaded.model(**sample)["logits"]
     torch.testing.assert_close(actual_logits, expected_logits)
 
@@ -576,7 +576,7 @@ def test_layerwise_persistence_roundtrip_recreates_logits(tmp_path: Path):
     save_dir = tmp_path / "layer"
     pruner.save_pruned(save_dir, result)
 
-    loaded = DepthLayerPruner.load_pruned(save_dir, device="cpu")
+    loaded = DepthLayerPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
     actual_logits = loaded.model(**sample)["logits"]
     torch.testing.assert_close(actual_logits, expected_logits)
 

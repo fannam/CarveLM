@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 import copy
-import json
-from pathlib import Path
-from typing import Any
 
 import torch
 import torch.nn as nn
@@ -13,12 +10,8 @@ def clone_or_share(model, clone_model: bool):
     return copy.deepcopy(model) if clone_model else model
 
 
-def json_dump(path: Path, payload: dict[str, Any]) -> None:
-    path.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
 
 
-def json_load(path: Path) -> dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def sorted_topk_indices(scores, k: int, *, device: str | torch.device = "cpu") -> list[int]:
@@ -91,22 +84,4 @@ def append_pruning_history(model, plan) -> None:
     setattr(model.config, "last_pruning_mode", plan.mode)
 
 
-def config_from_dict(config_cls, payload: dict[str, Any]):
-    if hasattr(config_cls, "from_dict") and callable(getattr(config_cls, "from_dict")):
-        return config_cls.from_dict(payload)
-    try:
-        return config_cls(**payload)
-    except TypeError:
-        config = config_cls()
-        for key, value in payload.items():
-            setattr(config, key, value)
-        return config
 
-
-def instantiate_model(model_cls, config, device: str | None = None, dtype=None):
-    model = model_cls(config)
-    if device is not None:
-        model = model.to(device)
-    if dtype is not None:
-        model = model.to(dtype=dtype)
-    return model
