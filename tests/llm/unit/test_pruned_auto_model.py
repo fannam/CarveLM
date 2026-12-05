@@ -80,3 +80,17 @@ def test_pruned_auto_model_from_config_applies_identity_components():
 
     assert isinstance(model.model.layers[1].self_attn, AttentionPasser)
     assert isinstance(model.model.layers[0].mlp, FeedForwardPasser)
+
+
+def test_component_pruner_does_not_mutate_input_model():
+    model = make_tiny_llama()
+    original_attention = model.model.layers[0].self_attn
+
+    pruner = ComponentPruner(model, device="cpu")
+    pruned = pruner.prune(importance_scores={"attention": [0.0, 1.0]}, prune_counts={"attention": 1})
+
+    assert not hasattr(model.config, "attention_layer_to_prune")
+    assert not hasattr(model.config, "mlp_layer_to_prune")
+    assert model.model.layers[0].self_attn is original_attention
+    assert pruned.config.attention_layer_to_prune == [0]
+    assert pruned.config.mlp_layer_to_prune == []

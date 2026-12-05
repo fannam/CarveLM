@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import gc
+import logging
 import math
 from collections import defaultdict
 from typing import Any, Dict, List, MutableMapping, Sequence
@@ -13,6 +14,8 @@ from tqdm.auto import tqdm
 
 from ..adapters import BaseModelAdapter, resolve_model_adapter
 from ..core.scoring import calculate_importance
+
+logger = logging.getLogger(__name__)
 
 
 def _move_batch_to_device(batch: MutableMapping[str, Any], device: str) -> Dict[str, Any]:
@@ -981,9 +984,9 @@ class _BaseBlockPerplexityEstimator(_BaseEstimator):
         self.model.eval()
         self.model.to(self.device)
 
-        print("Calculating baseline perplexity (block removal) using {} samples...".format(n_samples))
+        logger.info("Calculating baseline perplexity (block removal) using %d samples...", n_samples)
         baseline_perplexity = self._calculate_perplexity(self.model, dataloader, n_samples)
-        print("Baseline Perplexity for block estimation: {:.4f}".format(baseline_perplexity))
+        logger.info("Baseline perplexity for block estimation: %.4f", baseline_perplexity)
 
         max_start_idx = self.num_layers - self.block_size + 1
         block_importances = []
@@ -1077,9 +1080,9 @@ class _BaseLayerPerplexityEstimator(_BaseBlockPerplexityEstimator):
         self.model.eval()
         self.model.to(self.device)
 
-        print("Calculating baseline perplexity (layer removal) using {} samples...".format(n_samples))
+        logger.info("Calculating baseline perplexity (layer removal) using %d samples...", n_samples)
         baseline_perplexity = self._calculate_perplexity(self.model, dataloader, n_samples)
-        print("Baseline Perplexity for layer estimation: {:.4f}".format(baseline_perplexity))
+        logger.info("Baseline perplexity for layer estimation: %.4f", baseline_perplexity)
 
         attention_importances = []
         mlp_importances = []

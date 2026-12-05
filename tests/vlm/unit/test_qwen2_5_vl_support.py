@@ -242,7 +242,7 @@ def test_qwen2_5_vl_vision_depth_pruning_keeps_prefix_blocks():
     model = make_synthetic_qwen2_5_vl(vision_depth=3)
     pruner = VisionDepthLayerPruner(
         model,
-        VisionDepthLayerConfig(target_num_layers=1),
+        VisionDepthLayerConfig(target_num_layers=1, keep_strategy="prefix"),
         device="cpu",
         model_adapter="qwen2_5_vl",
     )
@@ -484,7 +484,7 @@ def test_vlm_config_mutators_cover_group_channel_and_depth_pruning():
     depth_model = make_synthetic_vlm(num_hidden_layers=2)
     depth_pruner = DepthLayerPruner(
         depth_model,
-        DepthLayerConfig(target_num_layers=1),
+        DepthLayerConfig(target_num_layers=1, keep_strategy="prefix"),
         device="cpu",
         model_adapter=adapter,
     )

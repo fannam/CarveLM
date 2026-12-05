@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch
+
+logger = logging.getLogger(__name__)
 
 
 def _move_batch_to_device(batch: Mapping[str, Any], device: str) -> dict[str, Any]:
@@ -30,7 +33,7 @@ class VLMMeasurer:
         else:
             self.device = device
 
-        print(f"Using device: {self.device}")
+        logger.info("Using device: %s", self.device)
 
         if model is None:
             if model_name_or_path is None:
@@ -57,7 +60,7 @@ class VLMMeasurer:
         self.processor = processor
 
         if model_name_or_path is not None:
-            print(f"Model '{model_name_or_path}' loaded successfully.")
+            logger.info("Model %r loaded successfully.", model_name_or_path)
 
     def prepare_batch(self, *args, **kwargs) -> dict[str, Any]:
         if self.processor is None:
@@ -80,7 +83,7 @@ class VLMMeasurer:
         if "input_ids" not in batch:
             raise ValueError("Batch must contain `input_ids` to measure generated tokens.")
         if num_runs <= 1:
-            print("Warning: For meaningful latency, num_runs should be > 1 for warm-up.")
+            logger.warning("For meaningful latency, num_runs should be > 1 (the first run is a warm-up).")
 
         total_time_ms = 0.0
         generated_tokens = 0

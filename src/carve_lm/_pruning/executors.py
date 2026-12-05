@@ -10,7 +10,7 @@ from ._protocol import ModelAdapter as BaseModelAdapter
 from .config import DepthLayerConfig, WidthChannelConfig, WidthGroupConfig
 from .discovery import filter_groups_by_layers
 from .types import DiscoveryContext, PruningPlan
-from .utils import clone_or_share, set_module_by_path
+from .utils import clone_or_share, reindex_kept_layers, set_module_by_path
 
 
 def select_blockwise_plan(
@@ -159,29 +159,84 @@ def select_channelwise_plan(
     )
 
 
-def build_layerwise_plan(model, adapter: BaseModelAdapter, config: DepthLayerConfig) -> PruningPlan:
-    num_layers = len(adapter.get_layers(model))
-    if config.target_num_layers > num_layers:
-        raise ValueError(
-            "target_num_layers={} exceeds the model depth {}.".format(
-                config.target_num_layers,
-                num_layers,
-            )
-        )
+def select_layer_indices(
+    num_layers: int,
+    target_num_layers: int,
+    keep_strategy: str,
+    layer_scores=None,
+) -> tuple[int, ...]:
+    """Return the sorted indices of the layers to keep.
 
-    selected_layer_indices = tuple(range(config.target_num_layers))
-    pruned_layer_indices = tuple(range(config.target_num_layers, num_layers))
+    ``layer_scores`` is a sequence of ``num_layers`` floats or a mapping
+    ``{layer_idx: score}``; higher means more important. Ties keep the
+    earlier layer.
+    """
+    if target_num_layers > num_layers:
+        raise ValueError(
+            "target_num_layers={} exceeds the model depth {}.".format(target_num_layers, num_layers)
+        )
+    if keep_strategy == "prefix":
+        return tuple(range(target_num_layers))
+    if keep_strategy != "importance":
+        raise ValueError("Unknown keep_strategy {!r}.".format(keep_strategy))
+    if layer_scores is None:
+        raise ValueError(
+            "keep_strategy='importance' requires layer_scores (one score per layer, higher = more important). "
+            "Use keep_strategy='prefix' to keep the first layers instead."
+        )
+    if isinstance(layer_scores, dict):
+        scores = [float(layer_scores[idx]) for idx in range(num_layers)]
+    else:
+        scores = [float(value) for value in layer_scores]
+    if len(scores) != num_layers:
+        raise ValueError("layer_scores must contain {} scores, got {}.".format(num_layers, len(scores)))
+    ranked = sorted(range(num_layers), key=lambda idx: (-scores[idx], idx))
+    return tuple(sorted(ranked[:target_num_layers]))
+
+
+def build_layerwise_plan(
+    model,
+    adapter: BaseModelAdapter,
+    config: DepthLayerConfig,
+    layer_scores=None,
+    *,
+    group_prefix: str = "layer",
+    num_layers: int | None = None,
+) -> PruningPlan:
+    if num_layers is None:
+        num_layers = len(adapter.get_layers(model))
+    selected_layer_indices = select_layer_indices(
+        num_layers,
+        config.target_num_layers,
+        config.keep_strategy,
+        layer_scores,
+    )
+    selected = set(selected_layer_indices)
+    pruned_layer_indices = tuple(idx for idx in range(num_layers) if idx not in selected)
+    scores = {}
+    if layer_scores is not None:
+        values = layer_scores if isinstance(layer_scores, dict) else dict(enumerate(layer_scores))
+        scores = {"{}.{}".format(group_prefix, idx): float(values[idx]) for idx in range(num_layers)}
     return PruningPlan(
         mode="layer",
-        selected_group_ids=tuple("layer.{}".format(layer_idx) for layer_idx in selected_layer_indices),
-        pruned_group_ids=tuple("layer.{}".format(layer_idx) for layer_idx in pruned_layer_indices),
-        scores={},
+        selected_group_ids=tuple("{}.{}".format(group_prefix, idx) for idx in selected_layer_indices),
+        pruned_group_ids=tuple("{}.{}".format(group_prefix, idx) for idx in pruned_layer_indices),
+        scores=scores,
         metadata={
             "target_num_layers": config.target_num_layers,
+            "keep_strategy": config.keep_strategy,
             "selected_layer_indices": list(selected_layer_indices),
             "pruned_layer_indices": list(pruned_layer_indices),
         },
     )
+
+
+def kept_layer_indices_from_plan(plan: PruningPlan) -> list[int]:
+    """Indices to keep; manifests written before 0.2.0 only stored a prefix count."""
+    indices = plan.metadata.get("selected_layer_indices")
+    if indices is None:
+        return list(range(int(plan.metadata["target_num_layers"])))
+    return [int(idx) for idx in indices]
 
 
 def apply_blockwise_plan(
@@ -484,9 +539,10 @@ def apply_layerwise_plan(
 ):
     pruned_model = clone_or_share(model, config.clone_model)
     layers = adapter.get_layers(pruned_model)
-    keep_count = int(plan.metadata["target_num_layers"])
-    adapter.set_layers(pruned_model, layers[:keep_count])
-    adapter.patch_num_hidden_layers(pruned_model, keep_count)
+    keep_indices = kept_layer_indices_from_plan(plan)
+    adapter.set_layers(pruned_model, [layers[idx] for idx in keep_indices])
+    reindex_kept_layers(pruned_model, adapter.get_layers(pruned_model), keep_indices)
+    adapter.patch_num_hidden_layers(pruned_model, len(keep_indices))
     _append_pruning_history(pruned_model, plan)
     return pruned_model
 

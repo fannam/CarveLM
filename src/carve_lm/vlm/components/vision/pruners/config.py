@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
+
+from carve_lm._pruning.config import DepthLayerConfig as _SharedDepthLayerConfig
 
 
 def _validate_ratio(name: str, value: float) -> None:
@@ -61,21 +63,5 @@ class WidthChannelConfig:
         return cls(**payload)
 
 
-@dataclass(frozen=True)
-class DepthLayerConfig:
-    target_num_layers: int
-    keep_strategy: str = "prefix"
-    clone_model: bool = True
-
-    def __post_init__(self) -> None:
-        if self.target_num_layers <= 0:
-            raise ValueError("target_num_layers must be positive.")
-        if self.keep_strategy != "prefix":
-            raise ValueError("Only keep_strategy='prefix' is supported.")
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, payload: dict) -> "DepthLayerConfig":
-        return cls(**payload)
+# Shared with the decoder stacks so every depth pruner has the same keep strategies.
+DepthLayerConfig = _SharedDepthLayerConfig

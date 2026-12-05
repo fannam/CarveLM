@@ -483,7 +483,7 @@ def test_channelwise_execution_rewrites_hidden_stream_and_keeps_model_runnable()
 
 def test_layerwise_execution_keeps_prefix_layers_and_updates_config():
     model = make_model(num_hidden_layers=3)
-    pruner = StructuredLayerPruner(model, LayerWiseConfig(target_num_layers=1))
+    pruner = StructuredLayerPruner(model, LayerWiseConfig(target_num_layers=1, keep_strategy="prefix"))
     result = pruner.run()
 
     assert len(result.model.model.layers) == 1
@@ -570,7 +570,7 @@ def test_channelwise_persistence_roundtrip_recreates_logits_and_indices(tmp_path
 
 def test_layerwise_persistence_roundtrip_recreates_logits(tmp_path: Path):
     model = make_model(num_hidden_layers=3)
-    pruner = StructuredLayerPruner(model, LayerWiseConfig(target_num_layers=1))
+    pruner = StructuredLayerPruner(model, LayerWiseConfig(target_num_layers=1, keep_strategy="prefix"))
     result = pruner.run()
     sample = {"input_ids": torch.tensor([[0, 1, 2]], dtype=torch.long)}
     expected_logits = result.model(**sample)["logits"]

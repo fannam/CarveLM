@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from carve_lm._pruning.executors import build_layerwise_plan, kept_layer_indices_from_plan
+
 from ...language.pruners._engine.types import DiscoveryContext, LayerMetadata, PruningPlan, PruningResult
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
@@ -25,7 +27,8 @@ class DepthLayerPruner:
         self.device = device
         self.adapter = resolve_model_adapter(model, model_adapter)
         self.config = config or DepthLayerConfig(
-            target_num_layers=len(self.adapter.get_blocks(model))
+            target_num_layers=len(self.adapter.get_blocks(model)),
+            keep_strategy="prefix",
         )
         self._last_context: DiscoveryContext | None = None
         self._last_plan: PruningPlan | None = None
@@ -65,43 +68,30 @@ class DepthLayerPruner:
         )
         return self._last_context
 
-    def select(self) -> PruningPlan:
+    def select(self, layer_scores=None) -> PruningPlan:
+        """Choose which vision blocks to keep; see ``DepthLayerConfig.keep_strategy``."""
         if self._last_context is None:
             self.discover()
-        num_layers = len(self.adapter.get_blocks(self.model))
-        target_num_layers = self.config.target_num_layers
-        if target_num_layers > num_layers:
-            raise ValueError(
-                "target_num_layers={} exceeds the model depth {}.".format(
-                    target_num_layers,
-                    num_layers,
-                )
-            )
-
-        selected_layer_indices = tuple(range(target_num_layers))
-        pruned_layer_indices = tuple(range(target_num_layers, num_layers))
-        self._last_plan = PruningPlan(
-            mode="layer",
-            selected_group_ids=tuple("vision.layer.{}".format(index) for index in selected_layer_indices),
-            pruned_group_ids=tuple("vision.layer.{}".format(index) for index in pruned_layer_indices),
-            scores={},
-            metadata={
-                "target_num_layers": target_num_layers,
-                "selected_layer_indices": list(selected_layer_indices),
-                "pruned_layer_indices": list(pruned_layer_indices),
-            },
+        self._last_plan = build_layerwise_plan(
+            self.model,
+            self.adapter,
+            self.config,
+            layer_scores,
+            group_prefix="vision.layer",
+            num_layers=len(self.adapter.get_blocks(self.model)),
         )
         return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:
             self.discover()
-        plan = plan or self._last_plan or self.select()
+        if plan is None:
+            plan = self._last_plan if self._last_plan is not None else self.select()
         pruned_model = clone_or_share(self.model, self.config.clone_model).to(self.device)
         blocks = self.adapter.get_blocks(pruned_model)
-        keep_count = int(plan.metadata["target_num_layers"])
-        self.adapter.set_blocks(pruned_model, blocks[:keep_count])
-        self.adapter.patch_num_hidden_layers(pruned_model, keep_count)
+        keep_indices = kept_layer_indices_from_plan(plan)
+        self.adapter.set_blocks(pruned_model, [blocks[idx] for idx in keep_indices])
+        self.adapter.patch_num_hidden_layers(pruned_model, len(keep_indices))
         append_pruning_history(pruned_model, plan)
         result = PruningResult(
             model=pruned_model,
@@ -120,13 +110,13 @@ class DepthLayerPruner:
         self._last_result = result
         return result
 
-    def run(self) -> PruningResult:
+    def run(self, layer_scores=None) -> PruningResult:
         self.discover()
-        self.select()
+        self.select(layer_scores)
         return self.apply()
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result)

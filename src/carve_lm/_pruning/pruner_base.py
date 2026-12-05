@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import copy
+import logging
 from typing import Dict, Set
 
 from transformers import PreTrainedModel
 
 from ._protocol import ModelAdapter as BaseModelAdapter
+from .utils import reindex_kept_layers
+
+logger = logging.getLogger(__name__)
 
 
 class _BasePruner:
@@ -36,8 +40,6 @@ class _BaseLayerPruner(_BasePruner):
         model_adapter: BaseModelAdapter | str | None = None,
     ):
         super().__init__(model=model, device=device, model_adapter=model_adapter)
-        setattr(self.model.config, "attention_layer_to_prune", [])
-        setattr(self.model.config, "mlp_layer_to_prune", [])
 
     @staticmethod
     def _get_keep_indices(scores, keep_k: int) -> Set[int]:
@@ -90,8 +92,8 @@ class _BaseLayerPruner(_BasePruner):
                 )
         pruned_model.config.mlp_layer_to_prune = sorted(mlp_layers_to_prune)
 
-        print("Pruned attention layers: {}".format(attention_layers_to_prune))
-        print("Pruned MLP layers: {}".format(mlp_layers_to_prune))
+        logger.info("Pruned attention layers: %s", sorted(attention_layers_to_prune))
+        logger.info("Pruned MLP layers: %s", sorted(mlp_layers_to_prune))
         return pruned_model
 
 
@@ -178,7 +180,10 @@ class _BaseBlockPruner(_BasePruner):
         for layer_idx in reversed(layers_to_prune):
             del layers[layer_idx]
 
-        self.adapter.set_num_hidden_layers(pruned_model.config, len(layers))
+        removed = set(layers_to_prune)
+        kept_indices = [idx for idx in range(self.original_num_layers) if idx not in removed]
+        reindex_kept_layers(pruned_model, self.adapter.get_layers(pruned_model), kept_indices)
+        self.adapter.set_num_hidden_layers(pruned_model.config, len(kept_indices))
         pruned_model.config.block_start_indices_to_prune = block_start_indices
         pruned_model.config.block_layers_to_prune = layers_to_prune
         pruned_model.config.pruned_block_size = block_size

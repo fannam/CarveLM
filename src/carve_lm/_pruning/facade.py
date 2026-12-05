@@ -48,7 +48,7 @@ class _BaseStructuredPruner:
         )
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result, filename=type(self)._manifest_filename)
@@ -74,7 +74,7 @@ class WidthGroupPruner(_BaseStructuredPruner):
         return self._last_scores
 
     def select(self, scores: dict[str, float] | None = None) -> PruningPlan:
-        scores = scores or self._last_scores
+        scores = self._last_scores if scores is None else scores
         if scores is None:
             raise ValueError("scores must be provided or estimated first.")
         if self._last_context is None:
@@ -83,7 +83,7 @@ class WidthGroupPruner(_BaseStructuredPruner):
         return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
-        plan = plan or self._last_plan
+        plan = self._last_plan if plan is None else plan
         if plan is None:
             raise ValueError("plan must be provided or selected first.")
         if self._last_context is None:
@@ -135,7 +135,7 @@ class WidthChannelPruner(_BaseStructuredPruner):
         return self._last_scores
 
     def select(self, scores: dict[str, float] | None = None) -> PruningPlan:
-        scores = scores or self._last_scores
+        scores = self._last_scores if scores is None else scores
         if scores is None:
             raise ValueError("scores must be provided or estimated first.")
         if self._last_context is None:
@@ -144,7 +144,7 @@ class WidthChannelPruner(_BaseStructuredPruner):
         return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
-        plan = plan or self._last_plan
+        plan = self._last_plan if plan is None else plan
         if plan is None:
             raise ValueError("plan must be provided or selected first.")
         if self._last_context is None:
@@ -202,10 +202,29 @@ class DepthLayerPruner(_BaseStructuredPruner):
             metadata={"discovery_kind": "adapter_rules"},
         )
 
+    def discover(self, example_batch=None) -> DiscoveryContext:
+        del example_batch
+        self._last_context = self._layer_context()
+        return self._last_context
+
+    def select(self, layer_scores=None) -> PruningPlan:
+        """Choose which layers to keep.
+
+        ``layer_scores``: one importance score per decoder layer (sequence or
+        ``{layer_idx: score}``), higher = more important — e.g. the output of
+        the ``similarity.block`` / ``perplexity.block`` estimators with
+        ``block_size=1``. Required when ``keep_strategy='importance'``.
+        """
+        if self._last_context is None:
+            self.discover()
+        self._last_plan = build_layerwise_plan(self.model, self.adapter, self.config, layer_scores)
+        return self._last_plan
+
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:
             self._last_context = self._layer_context()
-        plan = plan or build_layerwise_plan(self.model, self.adapter, self.config)
+        if plan is None:
+            plan = self._last_plan if self._last_plan is not None else self.select()
         self._last_plan = plan
         pruned_model = apply_layerwise_plan(
             self.model,
@@ -230,7 +249,9 @@ class DepthLayerPruner(_BaseStructuredPruner):
         self._last_result = result
         return result
 
-    def run(self) -> PruningResult:
+    def run(self, layer_scores=None) -> PruningResult:
+        self.discover()
+        self.select(layer_scores)
         return self.apply()
 
 

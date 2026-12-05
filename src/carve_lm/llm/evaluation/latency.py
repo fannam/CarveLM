@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import logging
 import time
 
 import torch
 from transformers import AutoTokenizer
 
 from ..auto_model import PrunedAutoModelForCausalLM
+
+logger = logging.getLogger(__name__)
 
 
 class LLMMeasurer:
@@ -35,7 +38,7 @@ class LLMMeasurer:
         else:
             self.device = device
 
-        print(f"Using device: {self.device}")
+        logger.info("Using device: %s", self.device)
 
         if model is None:
             if model_name_or_path is None:
@@ -53,7 +56,7 @@ class LLMMeasurer:
             self.tokenizer.pad_token = self.tokenizer.eos_token
             self.model.config.pad_token_id = self.model.config.eos_token_id
         if model_name_or_path is not None:
-            print(f"Model '{model_name_or_path}' and tokenizer loaded successfully.")
+            logger.info("Model %r and tokenizer loaded successfully.", model_name_or_path)
 
     @torch.no_grad()
     def measure_latency(self, prompt: str, max_new_tokens: int = 50, num_runs: int = 5) -> tuple[float, int]:
@@ -72,7 +75,7 @@ class LLMMeasurer:
                 - generated_tokens (int): The number of tokens generated in the last run.
         """
         if num_runs <= 1:
-            print("Warning: For meaningful latency, num_runs should be > 1 for warm-up.")
+            logger.warning("For meaningful latency, num_runs should be > 1 (the first run is a warm-up).")
 
         total_time_ms = 0
         generated_tokens = 0

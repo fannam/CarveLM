@@ -41,6 +41,51 @@ def set_module_by_path(root, path: str, module) -> None:
         setattr(parent, leaf, module)
 
 
+def _decoder_configs(config) -> list:
+    configs = [config]
+    text_config = getattr(config, "text_config", None)
+    if text_config is not None and text_config is not config:
+        configs.append(text_config)
+    return configs
+
+
+def reindex_kept_layers(model, layers, kept_original_indices) -> None:
+    """Fix per-layer metadata after removing decoder layers.
+
+    ``layers`` is the new (already shortened) layer stack and
+    ``kept_original_indices`` gives, for each entry, the index it had before
+    pruning. This:
+
+    * renumbers every integer ``layer_idx`` attribute inside each kept layer
+      (attention modules use it to address their KV-cache slot), and
+    * remaps per-layer config lists (``layer_types``) and ``max_window_layers``
+      on the model config and, for multimodal models, its ``text_config``.
+
+    Without this, generation with a KV cache indexes past the end of the
+    cache and HuggingFace refuses to save/reload configs whose
+    ``layer_types`` length differs from ``num_hidden_layers``.
+    """
+    kept = [int(idx) for idx in kept_original_indices]
+    if len(kept) != len(layers):
+        raise ValueError("Got {} kept indices for {} layers.".format(len(kept), len(layers)))
+
+    for new_idx, layer in enumerate(layers):
+        for module in layer.modules():
+            if isinstance(getattr(module, "layer_idx", None), int):
+                module.layer_idx = new_idx
+
+    config = getattr(model, "config", None)
+    if config is None:
+        return
+    for cfg in _decoder_configs(config):
+        layer_types = getattr(cfg, "layer_types", None)
+        if isinstance(layer_types, (list, tuple)) and len(layer_types) > max(kept, default=-1):
+            cfg.layer_types = [layer_types[idx] for idx in kept]
+        max_window_layers = getattr(cfg, "max_window_layers", None)
+        if isinstance(max_window_layers, int):
+            cfg.max_window_layers = sum(1 for idx in kept if idx < max_window_layers)
+
+
 def resolve_slice_tensor(model, slice_spec: SliceSpec) -> torch.Tensor:
     module = get_module_by_path(model, slice_spec.module_path)
     tensor = getattr(module, slice_spec.param_name)

@@ -138,11 +138,7 @@ class QuantizedLinear(nn.Module):
                     dim=0,
                     group_size=layer.group_size,
                 )
-                if layer.pack_weights:
-                    layer.qweight.copy_(pack_int4(q))
-                else:
-                    layer.qweight.copy_(q.to(layer.qweight.dtype))
-                layer.scales.copy_(scales.view(layer.scales.shape).to(dtype))
+                zp = None
             else:
                 q, scales, zp = quantize_asymmetric(
                     w,
@@ -151,13 +147,7 @@ class QuantizedLinear(nn.Module):
                     dim=0,
                     group_size=layer.group_size,
                 )
-                if layer.pack_weights:
-                    layer.qweight.copy_(pack_int4(q))
-                else:
-                    layer.qweight.copy_(q.to(layer.qweight.dtype))
-                layer.scales.copy_(scales.view(layer.scales.shape).to(dtype))
-                if layer.zero_points is not None:
-                    layer.zero_points.copy_(zp.view(layer.zero_points.shape))
+            layer.set_quantized_state(q, scales, zp)
 
             if has_bias:
                 layer.bias.copy_(linear.bias.data)
@@ -166,6 +156,30 @@ class QuantizedLinear(nn.Module):
                 layer.input_scale.copy_(input_scale.to(dtype=layer.input_scale.dtype, device=layer.input_scale.device))
 
         return layer
+
+    @torch.no_grad()
+    def set_quantized_state(
+        self,
+        q: torch.Tensor,
+        scales: torch.Tensor,
+        zero_points: torch.Tensor | None = None,
+    ) -> None:
+        """Store already-quantized integer weights (unpacked, shape ``(out, in)``) and their scales.
+
+        Used by algorithms such as GPTQ that pick the integer grid themselves, so
+        the layer keeps exactly those values instead of re-quantizing.
+        """
+        if tuple(q.shape) != self.weight_shape:
+            raise ValueError(f"q must have shape {self.weight_shape}, got {tuple(q.shape)}")
+        if self.pack_weights:
+            self.qweight.copy_(pack_int4(q))
+        else:
+            self.qweight.copy_(q.to(self.qweight.dtype))
+        self.scales.copy_(scales.reshape(self.scales.shape).to(self.scales.dtype))
+        if self.zero_points is not None:
+            if zero_points is None:
+                raise ValueError("zero_points are required for asymmetric quantization.")
+            self.zero_points.copy_(zero_points.reshape(self.zero_points.shape).to(self.zero_points.dtype))
 
     def dequantize_weight(self, dtype: torch.dtype | None = None) -> torch.Tensor:
         """

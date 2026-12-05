@@ -108,7 +108,7 @@ class BridgeChannelPruner:
         return combined_scores
 
     def select(self, scores: dict[str, float] | None = None) -> PruningPlan:
-        scores = scores or self._last_scores
+        scores = self._last_scores if scores is None else scores
         if scores is None:
             raise ValueError("scores must be provided or estimated first.")
         if self._last_context is None:
@@ -145,7 +145,7 @@ class BridgeChannelPruner:
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:
             self.discover()
-        plan = plan or self._last_plan
+        plan = self._last_plan if plan is None else plan
         if plan is None:
             raise ValueError("plan must be provided or selected first.")
 
@@ -203,7 +203,7 @@ class BridgeChannelPruner:
         return self.apply()
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result)

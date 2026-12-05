@@ -179,17 +179,32 @@ class WidthChannelConfig:
         return cls(**payload)
 
 
+DEPTH_KEEP_STRATEGIES = frozenset({"importance", "prefix"})
+
+
 @dataclass(frozen=True)
 class DepthLayerConfig:
+    """Depth-pruning config: keep ``target_num_layers`` decoder layers.
+
+    ``keep_strategy``:
+
+    * ``"importance"`` (default) keeps the ``target_num_layers`` layers with the
+      highest importance scores (higher = more important), preserving their
+      original order. Scores must be passed to ``select``/``run``.
+    * ``"prefix"`` keeps the first ``target_num_layers`` layers.
+    """
+
     target_num_layers: int
-    keep_strategy: str = "prefix"
+    keep_strategy: str = "importance"
     clone_model: bool = True
 
     def __post_init__(self) -> None:
         if self.target_num_layers <= 0:
             raise ValueError("target_num_layers must be positive.")
-        if self.keep_strategy != "prefix":
-            raise ValueError("Only keep_strategy='prefix' is supported in v1.")
+        if self.keep_strategy not in DEPTH_KEEP_STRATEGIES:
+            raise ValueError(
+                "keep_strategy must be one of {}, got {!r}.".format(sorted(DEPTH_KEEP_STRATEGIES), self.keep_strategy)
+            )
 
     def to_dict(self) -> dict:
         return asdict(self)
