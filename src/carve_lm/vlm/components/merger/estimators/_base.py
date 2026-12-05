@@ -7,7 +7,8 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from ...language.estimators._base import _ActivationAccumulator, _move_batch_to_device, _remove_hooks
+from carve_lm._estimation.base import _ActivationAccumulator, _move_batch_to_device, _remove_hooks
+
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 
 

@@ -5,7 +5,7 @@ from typing import Any
 
 import torch.nn as nn
 
-from ...language.adapters import object_path
+from carve_lm._adapters import object_path
 
 
 @dataclass(frozen=True)

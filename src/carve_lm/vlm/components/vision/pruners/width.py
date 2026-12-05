@@ -4,7 +4,7 @@ from collections.abc import Mapping
 
 import torch
 
-from ...language.pruners._engine.types import (
+from carve_lm._pruning.types import (
     DiscoveryContext,
     LayerMetadata,
     PruningGroup,
@@ -12,6 +12,7 @@ from ...language.pruners._engine.types import (
     PruningResult,
     SliceSpec,
 )
+
 from ...merger.adapters import resolve_model_adapter as resolve_merger_adapter
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY

@@ -13,9 +13,9 @@ from tests.vlm.fixtures.synthetic_vlm import (
 )
 from torch.utils.data import DataLoader
 
+from carve_lm._estimation.base import _BaseBlockPerplexityEstimator
 from carve_lm.vlm.components.language.adapters import get_model_adapter, registered_model_adapters
 from carve_lm.vlm.components.language.estimators import create_estimator as create_language_estimator
-from carve_lm.vlm.components.language.estimators._base import _BaseBlockPerplexityEstimator
 from carve_lm.vlm.components.language.pruners import (
     DepthLayerConfig,
     DepthLayerPruner,

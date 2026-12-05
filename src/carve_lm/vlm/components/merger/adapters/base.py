@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import torch.nn as nn
 
-from ...language.adapters import object_path
+from carve_lm._adapters import object_path
 
 
 @dataclass(frozen=True)

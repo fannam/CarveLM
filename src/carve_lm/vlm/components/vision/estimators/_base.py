@@ -8,14 +8,15 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from ...language.core.scoring import calculate_importance
-from ...language.estimators._base import (
+from carve_lm._core.scoring import calculate_importance
+from carve_lm._estimation.base import (
     _ActivationAccumulator,
     _move_batch_to_device,
     _remove_hooks,
     _sequence_mean,
     _sum_cosine_distances,
 )
+
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 
 

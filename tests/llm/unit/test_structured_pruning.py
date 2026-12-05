@@ -10,24 +10,20 @@ import torch.nn as nn
 from tests.fixtures.synthetic_models import SyntheticCausalLM, SyntheticConfig
 from torch.utils.data import DataLoader
 
-from carve_lm.llm.estimators import ActivationElementEstimator
-from carve_lm.llm.estimators._base import _BaseBlockPerplexityEstimator
-from carve_lm.llm.pruners.structured import (
-    BlockWiseConfig,
-    ChannelWiseConfig,
-    DiscoveryContext,
-    ImportanceConfig,
-    LayerWiseConfig,
-    PruningGroup,
-    SliceSpec,
-    StructuredBlockPruner,
-    StructuredChannelPruner,
-    StructuredLayerPruner,
-    discover_blockwise,
-    discover_channelwise,
-    estimate_importance,
+from carve_lm._core.objects import object_path
+from carve_lm._estimation.base import _BaseBlockPerplexityEstimator
+from carve_lm._pruning.discovery import discover_blockwise, discover_channelwise
+from carve_lm._pruning.estimation import estimate_scores
+from carve_lm._pruning.types import DiscoveryContext, PruningGroup, SliceSpec
+from carve_lm.llm.pruners import (
+    DepthLayerConfig,
+    DepthLayerPruner,
+    EstimatorSpec,
+    WidthChannelConfig,
+    WidthChannelPruner,
+    WidthGroupConfig,
+    WidthGroupPruner,
 )
-from carve_lm.llm.pruners.structured.spec import object_path
 
 
 def make_model(**overrides) -> SyntheticCausalLM:
@@ -61,7 +57,7 @@ def make_score_map(context: DiscoveryContext, keep_ids: set[str], high: float = 
 
 def test_blockwise_discovery_mha_attention_groups_map_one_head_each():
     model = make_model(num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=4, head_dim=2, hidden_size=8)
-    context = discover_blockwise(model, StructuredBlockPruner(model, BlockWiseConfig(pruning_ratio=0.5)).spec)
+    context = discover_blockwise(model, WidthGroupPruner(model, WidthGroupConfig(pruning_ratio=0.5)).adapter)
 
     attention_groups = [group for group in context.groups if group.family == "attention"]
     assert len(attention_groups) == 4
@@ -74,7 +70,7 @@ def test_blockwise_discovery_mha_attention_groups_map_one_head_each():
 
 def test_blockwise_discovery_gqa_attention_groups_tie_query_heads_to_shared_kv():
     model = make_model(num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2, head_dim=2, hidden_size=8)
-    context = discover_blockwise(model, StructuredBlockPruner(model, BlockWiseConfig(pruning_ratio=0.5)).spec)
+    context = discover_blockwise(model, WidthGroupPruner(model, WidthGroupConfig(pruning_ratio=0.5)).adapter)
 
     attention_groups = [group for group in context.groups if group.family == "attention"]
     assert len(attention_groups) == 2
@@ -87,7 +83,7 @@ def test_blockwise_discovery_gqa_attention_groups_tie_query_heads_to_shared_kv()
 
 def test_channelwise_discovery_spans_hidden_stream_attention_mlp_and_lm_head():
     model = make_model(num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2, head_dim=2, hidden_size=8)
-    context = discover_channelwise(model, StructuredChannelPruner(model, ChannelWiseConfig(pruning_ratio=0.5)).spec)
+    context = discover_channelwise(model, WidthChannelPruner(model, WidthChannelConfig(pruning_ratio=0.5)).adapter)
 
     assert len(context.groups) == 2
     channel_group = context.groups[0]
@@ -123,10 +119,12 @@ def test_magnitude_importance_supports_l1_and_l2():
         mlp.up_proj.weight[0, 1] = -2.0
         mlp.down_proj.weight[2, 0] = 3.0
 
-    spec = StructuredBlockPruner(model, BlockWiseConfig(pruning_ratio=0.5)).spec
+    spec = WidthGroupPruner(model, WidthGroupConfig(pruning_ratio=0.5)).adapter
     context = discover_blockwise(model, spec)
-    l1_scores = estimate_importance(model, context, ImportanceConfig(kind="l1"), None, device="cpu")
-    l2_scores = estimate_importance(model, context, ImportanceConfig(kind="l2"), None, device="cpu")
+    l1_scores, l2_scores = (
+        estimate_scores(model, spec, context, EstimatorSpec("magnitude.group", {"norm": norm}), None, device="cpu")
+        for norm in ("l1", "l2")
+    )
 
     assert l1_scores["mlp.layer0.neuron0"] == 6.0
     assert l2_scores["mlp.layer0.neuron0"] == 6.0
@@ -250,10 +248,11 @@ def test_taylor_importance_matches_manual_variants():
         model = TaylorToyLM(TaylorToyConfig())
         initialize_taylor_toy(model)
         context = make_taylor_context(model)
-        scores = estimate_importance(
+        scores = estimate_scores(
             model,
+            None,
             context,
-            ImportanceConfig(kind="taylor", taylor_variant=variant),
+            EstimatorSpec("taylor.group", {"variant": variant}),
             dataloader,
             device="cpu",
         )
@@ -312,13 +311,13 @@ def test_blockwise_execution_prunes_mha_attention_groups():
     fill_linear_markers(attention.v_proj)
     fill_linear_markers(attention.o_proj)
 
-    pruner = StructuredBlockPruner(
+    pruner = WidthGroupPruner(
         model,
-        BlockWiseConfig(
+        WidthGroupConfig(
             pruning_ratio=0.5,
             attention_layers=(0,),
             mlp_layers=(),
-            importance=ImportanceConfig(kind="random"),
+            estimator=EstimatorSpec("random.group", {"seed": 0}),
         ),
     )
     context = pruner.discover()
@@ -344,13 +343,13 @@ def test_blockwise_execution_prunes_gqa_attention_groups():
     fill_linear_markers(attention.v_proj)
     fill_linear_markers(attention.o_proj)
 
-    pruner = StructuredBlockPruner(
+    pruner = WidthGroupPruner(
         model,
-        BlockWiseConfig(
+        WidthGroupConfig(
             pruning_ratio=0.5,
             attention_layers=(0,),
             mlp_layers=(),
-            importance=ImportanceConfig(kind="random"),
+            estimator=EstimatorSpec("random.group", {"seed": 0}),
         ),
     )
     context = pruner.discover()
@@ -374,13 +373,13 @@ def test_blockwise_execution_prunes_mlp_neurons():
     fill_linear_markers(mlp.up_proj)
     fill_linear_markers(mlp.down_proj)
 
-    pruner = StructuredBlockPruner(
+    pruner = WidthGroupPruner(
         model,
-        BlockWiseConfig(
+        WidthGroupConfig(
             pruning_ratio=0.5,
             attention_layers=(),
             mlp_layers=(0,),
-            importance=ImportanceConfig(kind="random"),
+            estimator=EstimatorSpec("random.group", {"seed": 0}),
         ),
     )
     context = pruner.discover()
@@ -412,13 +411,13 @@ def test_blockwise_execution_supports_mixed_attention_and_mlp_pruning():
     fill_linear_markers(layer.mlp.up_proj)
     fill_linear_markers(layer.mlp.down_proj)
 
-    pruner = StructuredBlockPruner(
+    pruner = WidthGroupPruner(
         model,
-        BlockWiseConfig(
+        WidthGroupConfig(
             pruning_ratio=0.5,
             attention_layers=(0,),
             mlp_layers=(0,),
-            importance=ImportanceConfig(kind="random"),
+            estimator=EstimatorSpec("random.group", {"seed": 0}),
         ),
     )
     context = pruner.discover()
@@ -451,9 +450,9 @@ def test_channelwise_execution_rewrites_hidden_stream_and_keeps_model_runnable()
             )
         )
 
-    pruner = StructuredChannelPruner(
+    pruner = WidthChannelPruner(
         model,
-        ChannelWiseConfig(pruning_ratio=0.5, importance=ImportanceConfig(kind="random")),
+        WidthChannelConfig(pruning_ratio=0.5, estimator=EstimatorSpec("random.group", {"seed": 0})),
     )
     context = pruner.discover()
     scores = make_score_map(context, {"channel.bundle1"})
@@ -483,7 +482,7 @@ def test_channelwise_execution_rewrites_hidden_stream_and_keeps_model_runnable()
 
 def test_layerwise_execution_keeps_prefix_layers_and_updates_config():
     model = make_model(num_hidden_layers=3)
-    pruner = StructuredLayerPruner(model, LayerWiseConfig(target_num_layers=1, keep_strategy="prefix"))
+    pruner = DepthLayerPruner(model, DepthLayerConfig(target_num_layers=1, keep_strategy="prefix"))
     result = pruner.run()
 
     assert len(result.model.model.layers) == 1
@@ -498,13 +497,13 @@ def test_blockwise_persistence_roundtrip_recreates_logits_and_manifest(tmp_path:
     fill_linear_markers(model.model.layers[0].self_attn.k_proj)
     fill_linear_markers(model.model.layers[0].self_attn.v_proj)
     fill_linear_markers(model.model.layers[0].self_attn.o_proj)
-    pruner = StructuredBlockPruner(
+    pruner = WidthGroupPruner(
         model,
-        BlockWiseConfig(
+        WidthGroupConfig(
             pruning_ratio=0.5,
             attention_layers=(0,),
             mlp_layers=(),
-            importance=ImportanceConfig(kind="random"),
+            estimator=EstimatorSpec("random.group", {"seed": 0}),
         ),
     )
     context = pruner.discover()
@@ -521,7 +520,7 @@ def test_blockwise_persistence_roundtrip_recreates_logits_and_manifest(tmp_path:
     save_dir = tmp_path / "block"
     pruner.save_pruned(save_dir, result)
 
-    loaded = StructuredBlockPruner.load_pruned(save_dir, device="cpu")
+    loaded = WidthGroupPruner.load_pruned(save_dir, device="cpu")
     actual_logits = loaded.model(**sample)["logits"]
     torch.testing.assert_close(actual_logits, expected_logits)
 
@@ -539,11 +538,11 @@ def test_blockwise_persistence_roundtrip_recreates_logits_and_manifest(tmp_path:
 
 def test_channelwise_persistence_roundtrip_recreates_logits_and_indices(tmp_path: Path):
     model = make_model(num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2, head_dim=2, hidden_size=8)
-    pruner = StructuredChannelPruner(
+    pruner = WidthChannelPruner(
         model,
-        ChannelWiseConfig(
+        WidthChannelConfig(
             pruning_ratio=0.5,
-            importance=ImportanceConfig(kind="random"),
+            estimator=EstimatorSpec("random.group", {"seed": 0}),
         ),
     )
     context = pruner.discover()
@@ -553,7 +552,7 @@ def test_channelwise_persistence_roundtrip_recreates_logits_and_indices(tmp_path
     save_dir = tmp_path / "channel"
     pruner.save_pruned(save_dir, result)
 
-    loaded = StructuredChannelPruner.load_pruned(save_dir, device="cpu")
+    loaded = WidthChannelPruner.load_pruned(save_dir, device="cpu")
     actual_logits = loaded.model(**sample)["logits"]
     torch.testing.assert_close(actual_logits, expected_logits)
 
@@ -570,14 +569,14 @@ def test_channelwise_persistence_roundtrip_recreates_logits_and_indices(tmp_path
 
 def test_layerwise_persistence_roundtrip_recreates_logits(tmp_path: Path):
     model = make_model(num_hidden_layers=3)
-    pruner = StructuredLayerPruner(model, LayerWiseConfig(target_num_layers=1, keep_strategy="prefix"))
+    pruner = DepthLayerPruner(model, DepthLayerConfig(target_num_layers=1, keep_strategy="prefix"))
     result = pruner.run()
     sample = {"input_ids": torch.tensor([[0, 1, 2]], dtype=torch.long)}
     expected_logits = result.model(**sample)["logits"]
     save_dir = tmp_path / "layer"
     pruner.save_pruned(save_dir, result)
 
-    loaded = StructuredLayerPruner.load_pruned(save_dir, device="cpu")
+    loaded = DepthLayerPruner.load_pruned(save_dir, device="cpu")
     actual_logits = loaded.model(**sample)["logits"]
     torch.testing.assert_close(actual_logits, expected_logits)
 
@@ -602,6 +601,3 @@ def test_unified_package_does_not_import_legacy_namespaces():
         content = path.read_text(encoding="utf-8")
         for forbidden in forbidden_tokens:
             assert forbidden not in content
-
-    estimator = ActivationElementEstimator
-    assert estimator is not None

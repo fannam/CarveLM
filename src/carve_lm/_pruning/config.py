@@ -37,62 +37,6 @@ class EstimatorSpec:
 
 
 @dataclass(frozen=True)
-class ImportanceConfig:
-    kind: str
-    taylor_variant: str | None = None
-    calibration_steps: int | None = None
-    seed: int = 0
-    loss: str = "causal_lm"
-
-    def __post_init__(self) -> None:
-        valid_kinds = {"random", "l1", "l2", "taylor"}
-        if self.kind not in valid_kinds:
-            raise ValueError("kind must be one of {}.".format(sorted(valid_kinds)))
-        if self.kind == "taylor":
-            valid_variants = {"param_first", "param_second", "param_mix", "vectorize"}
-            if self.taylor_variant not in valid_variants:
-                raise ValueError(
-                    "taylor_variant must be one of {} when kind='taylor'.".format(
-                        sorted(valid_variants)
-                    )
-                )
-        elif self.taylor_variant is not None:
-            raise ValueError("taylor_variant is only valid when kind='taylor'.")
-        if self.calibration_steps is not None and self.calibration_steps <= 0:
-            raise ValueError("calibration_steps must be positive when provided.")
-        if self.loss != "causal_lm":
-            raise ValueError("Only loss='causal_lm' is supported in v1.")
-
-    def to_estimator_spec(self, *, mode: str) -> EstimatorSpec:
-        if self.kind == "random":
-            return EstimatorSpec(
-                name="random.group",
-                kwargs={"seed": self.seed},
-            )
-        if self.kind in {"l1", "l2"}:
-            estimator_name = "magnitude.channel" if mode == "channel" else "magnitude.group"
-            return EstimatorSpec(
-                name=estimator_name,
-                kwargs={"norm": self.kind},
-            )
-        return EstimatorSpec(
-            name="taylor.group",
-            kwargs={
-                "variant": self.taylor_variant,
-                "calibration_steps": self.calibration_steps,
-                "loss": self.loss,
-            },
-        )
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, payload: dict) -> "ImportanceConfig":
-        return cls(**payload)
-
-
-@dataclass(frozen=True)
 class WidthGroupConfig:
     pruning_ratio: float
     attention_layers: tuple[int, ...] | None = None
@@ -103,7 +47,6 @@ class WidthGroupConfig:
         default_factory=lambda: EstimatorSpec("magnitude.group", {"norm": "l1"})
     )
     clone_model: bool = True
-    importance: ImportanceConfig | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _validate_ratio("pruning_ratio", self.pruning_ratio)
@@ -114,8 +57,6 @@ class WidthGroupConfig:
         estimator = self.estimator
         if isinstance(estimator, dict):
             estimator = EstimatorSpec.from_dict(estimator)
-        if self.importance is not None:
-            estimator = self.importance.to_estimator_spec(mode="group")
         object.__setattr__(self, "estimator", estimator)
 
     def to_dict(self) -> dict:
@@ -135,8 +76,6 @@ class WidthGroupConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
-        if "importance" in payload:
-            payload["importance"] = ImportanceConfig.from_dict(payload["importance"])
         return cls(**payload)
 
 
@@ -148,7 +87,6 @@ class WidthChannelConfig:
         default_factory=lambda: EstimatorSpec("magnitude.channel", {"norm": "l1"})
     )
     clone_model: bool = True
-    importance: ImportanceConfig | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _validate_ratio("pruning_ratio", self.pruning_ratio)
@@ -157,8 +95,6 @@ class WidthChannelConfig:
         estimator = self.estimator
         if isinstance(estimator, dict):
             estimator = EstimatorSpec.from_dict(estimator)
-        if self.importance is not None:
-            estimator = self.importance.to_estimator_spec(mode="channel")
         object.__setattr__(self, "estimator", estimator)
 
     def to_dict(self) -> dict:
@@ -174,8 +110,6 @@ class WidthChannelConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
-        if "importance" in payload:
-            payload["importance"] = ImportanceConfig.from_dict(payload["importance"])
         return cls(**payload)
 
 

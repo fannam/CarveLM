@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import torch
 
-from ...language.adapters import resolve_model_adapter as resolve_language_adapter
-from ...language.pruners._engine.discovery import discover_channelwise
-from ...language.pruners._engine.estimation import estimate_scores as estimate_language_scores
-from ...language.pruners._engine.executors import apply_channelwise_plan, select_channelwise_plan
-from ...language.pruners._engine.types import DiscoveryContext, PruningPlan, PruningResult
+from carve_lm._adapters import resolve_model_adapter as resolve_language_adapter
+from carve_lm._pruning.discovery import discover_channelwise
+from carve_lm._pruning.estimation import estimate_scores as estimate_language_scores
+from carve_lm._pruning.executors import apply_channelwise_plan, select_channelwise_plan
+from carve_lm._pruning.types import DiscoveryContext, PruningPlan, PruningResult
+
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
 from ._utils import append_pruning_history, slice_linear

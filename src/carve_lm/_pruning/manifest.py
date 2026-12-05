@@ -1,30 +1,19 @@
 from __future__ import annotations
 
-import importlib
 from pathlib import Path
 from typing import Any
 
 import torch
 
+from carve_lm._core.objects import import_object, object_path
+
 from .types import DiscoveryContext, PruningPlan, PruningResult
 from .utils import json_dump, json_load
 
-# Default manifest filename. Each domain passes its own name via the facade's
-# ``_manifest_filename`` hook; this default only applies to direct callers.
-MANIFEST_FILENAME = "pruner_manifest.json"
+# Decoder pruners save under this name; the VLM-language pruners override it
+# through the facade's ``_manifest_filename`` attribute.
+MANIFEST_FILENAME = "llm_pruner_manifest.json"
 STATE_FILENAME = "model_state.pt"
-
-
-def object_path(obj: Any) -> str:
-    return "{}:{}".format(obj.__module__, obj.__qualname__)
-
-
-def import_object(path: str) -> Any:
-    module_name, _, qualname = path.partition(":")
-    target = importlib.import_module(module_name)
-    for part in qualname.split("."):
-        target = getattr(target, part)
-    return target
 
 
 def build_manifest(
@@ -77,11 +66,13 @@ def load_pruned_result(
     base_config = _config_from_dict(config_cls, manifest["base_config"])
     model = _instantiate_model(model_cls, base_config, device=device, dtype=dtype)
 
-    if manifest.get("version", 1) >= 2:
-        pruner_config_cls = import_object(manifest["config_class"])
-        config = _config_from_dict(pruner_config_cls, manifest["config_payload"])
-    else:
-        config = pruner_cls.config_cls.from_dict(manifest["pruner_config"])
+    if manifest.get("version", 1) < 2:
+        raise ValueError(
+            f"{output_path / filename} is a version-1 manifest, which carve-lm 0.2 cannot load. "
+            "Load and re-save it with carve-lm 0.1.x first."
+        )
+    pruner_config_cls = import_object(manifest["config_class"])
+    config = _config_from_dict(pruner_config_cls, manifest["config_payload"])
 
     pruner = pruner_cls(model=model, config=config, device=device or "cpu")
     context = DiscoveryContext.from_dict(manifest["discovery_context"])

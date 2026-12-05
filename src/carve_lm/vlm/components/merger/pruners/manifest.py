@@ -5,7 +5,8 @@ from typing import Any
 
 import torch
 
-from ...language.adapters import import_object, object_path
+from carve_lm._adapters import import_object, object_path
+
 from ._utils import config_from_dict, instantiate_model, json_dump, json_load
 from .types import DiscoveryContext, PruningPlan, PruningResult
 

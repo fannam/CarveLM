@@ -24,7 +24,7 @@ pip install -e ".[notebooks]"  # jupyter
 
 | Module | Description |
 |--------|-------------|
-| `carve_lm.llm.adapters` | LLM adapter contracts and registry. Concrete adapters: `LlamaModelAdapter`, `Qwen2ModelAdapter`, `Qwen3ModelAdapter` (when available), `MistralModelAdapter`, `GenericDecoderModelAdapter`. |
+| `carve_lm.llm.adapters` | LLM adapter contracts and registry. Concrete adapters: `LlamaModelAdapter`, `Qwen2ModelAdapter`, `Qwen3ModelAdapter`, `MistralModelAdapter`, `GenericDecoderModelAdapter`. |
 | `carve_lm.llm.core` | LLM registries (`ESTIMATOR_REGISTRY`, `PRUNER_REGISTRY`), identity pass-through layers, and scoring helpers. |
 | `carve_lm.llm.estimators` | **Tri-level** LLM importance estimators. Factory: `create_estimator`. |
 | `carve_lm.llm.pruners` | **Tri-level** LLM structured pruners. Config types and `create_pruner` factory. |
@@ -51,14 +51,18 @@ model-agnostic cores:
 
 | Shared core | What it holds | How a domain plugs in |
 |-------------|---------------|-----------------------|
-| `carve_lm._pruning` | The whole structured-pruning engine — discovery, importance selection, executors, manifest/persistence, the width pruner, and the element pruning strategies. | Each domain re-exports the engine and injects its own **adapter resolver**, **estimator factory**, **strategy registry**, and **manifest filename** through class-level hooks. |
-| `carve_lm._quantization` | Model quantization engine — pure PyTorch INT8/INT4 packed layers (`QuantizedLinear`), RTN, SmoothQuant (W8A8), GPTQ, and quantization manifests. | LLM and VLM namespaces re-export quantizers with domain-appropriate module defaults and component filtering. |
+| `carve_lm._adapters` | Every decoder adapter (Llama, Qwen2/3, Mistral, the language decoder of Qwen2.5-VL/Qwen3-VL, and the generic `decoder_layout` fallback) in one registry. | `llm.adapters` and `vlm.components.language.adapters` re-export it; `resolve_model_adapter` works for either kind of model. |
+| `carve_lm._estimation` | All decoder importance estimators and their registry. | Re-exported unchanged by `llm.estimators` and `vlm.components.language.estimators`. |
+| `carve_lm._pruning` | The structured-pruning engine — discovery, selection, executors, manifest/persistence, the width/component/depth pruners, and the element pruning strategies. | Both domains register the same pruners; the VLM-language structured pruners only change the manifest filename. |
+| `carve_lm._core` | `Registry`, `AdapterRegistry`, identity pass-through layers, and scoring helpers. | Used by every namespace, including the vision and merger components. |
+| `carve_lm._quantization` | Model quantization engine — INT8/INT4 packed layers (`QuantizedLinear`), RTN, SmoothQuant (W8A8), GPTQ, AWQ, and quantization manifests. | LLM and VLM namespaces re-export quantizers with domain-appropriate module defaults and component filtering. |
 | `carve_lm._distillation` | The knowledge-distillation core — logits, hybrid feature, hybrid-OT distillers, and batch/loss helpers. | Each domain re-exports the distillers; only the multimodal data collator (`data.py`) stays domain-specific. |
 | `carve_lm._finetuning` | Training core — supervised fine-tuning and PEFT LoRA adapter training. | LLM and VLM namespaces re-export the same trainers. |
 
-The upshot: pruning, knowledge-distillation, and supervised fine-tuning logic
-live in exactly one place, so a fix or feature reaches LLM and VLM at once. A model family is supported by writing
-an **adapter** (see below) — never by copying the engine. The batch helpers are
+The upshot: adapters, estimation, pruning, knowledge-distillation, and
+supervised fine-tuning logic live in exactly one place, so a fix or feature
+reaches LLM and VLM at once. A model family is supported by writing an
+**adapter** (see below) — never by copying the engine. The batch helpers are
 written for the general (multimodal) case and degrade gracefully to plain
 text-only models, so the same code path serves both.
 

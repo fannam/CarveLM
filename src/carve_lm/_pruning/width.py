@@ -1,10 +1,8 @@
 """
-Shared element-level (Level-1) width pruner and pruning strategies.
+Element-level (Level-1) width pruner and its pruning strategies.
 
-Domain-agnostic: the LLM and VLM-language stacks register these classes into
-their own ``PRUNER_REGISTRY`` / ``PRUNING_STRATEGY_REGISTRY`` and bind the
-adapter resolver, strategy registry, and embedding-scoring helper through the
-``WidthPruner`` class hooks.
+Strategies live in ``PRUNING_STRATEGY_REGISTRY``; register a
+``BaseElementPruningStrategy`` subclass under ``"element.<name>"`` to add one.
 """
 from __future__ import annotations
 
@@ -15,7 +13,12 @@ from typing import Mapping
 import torch
 import torch.nn as nn
 
+from carve_lm._core.registry import Registry
+from carve_lm._core.scoring import calculate_embedding_channels_global_score
+
 from .pruner_base import _BasePruner
+
+PRUNING_STRATEGY_REGISTRY: Registry[type] = Registry("pruning strategy")
 
 
 class BaseElementPruningStrategy:
@@ -36,9 +39,8 @@ class WidthPruner(_BasePruner):
     * embedding channels (hidden dimension)
     """
 
-    # Domain hooks — bound on the per-domain WidthPruner subclass.
-    _strategy_registry = None
-    _embedding_global_score = None
+    _strategy_registry = PRUNING_STRATEGY_REGISTRY
+    _embedding_global_score = staticmethod(calculate_embedding_channels_global_score)
 
     def __init__(self, original_model, device: str = "cuda", model_adapter=None):
         super().__init__(model=original_model, device=device, model_adapter=model_adapter)
@@ -122,18 +124,14 @@ class WidthPruner(_BasePruner):
             target_num_attention_heads=target_num_attention_heads,
         )
 
-    def prune_attention_group(
-        self,
-        head_importance=None,
-        target_group: int | None = None,
-        *,
-        group_importance=None,
-    ):
-        if target_group is None:
-            raise TypeError("target_group must be provided.")
+    def prune_attention_group(self, group_importance, target_group: int):
+        """Keep the ``target_group`` highest-scoring KV groups per layer.
+
+        ``group_importance`` maps layer index → one score per KV group, as
+        returned by ``estimate_attention_groups()``.
+        """
         return self.apply(
             "element.attention_group",
-            head_importance=head_importance,
             group_importance=group_importance,
             target_group=target_group,
         )
@@ -220,49 +218,6 @@ class WidthPruner(_BasePruner):
             raise ValueError("num_attention_heads must be divisible by num_key_value_heads.")
         return self.original_num_attention_heads // self.original_num_key_value_heads
 
-    def _resolve_attention_group_scores(
-        self,
-        *,
-        head_importance,
-        group_importance,
-    ) -> Mapping[int, torch.Tensor]:
-        has_head_importance = head_importance is not None
-        has_group_importance = group_importance is not None
-
-        if has_head_importance == has_group_importance:
-            raise ValueError(
-                "Exactly one of group_importance or head_importance must be provided."
-            )
-
-        if has_group_importance:
-            self._validate_layer_score_map(
-                score_map=group_importance,
-                score_name="group_importance",
-                expected_numel=self.original_num_key_value_heads,
-            )
-            return group_importance
-
-        warnings.warn(
-            "head_importance for attention-group pruning is deprecated. "
-            "Pass group_importance from estimate_attention_groups() instead.",
-            stacklevel=3,
-        )
-        self._validate_layer_score_map(
-            score_map=head_importance,
-            score_name="head_importance",
-            expected_numel=self.original_num_attention_heads,
-        )
-
-        query_heads_per_group = self._query_heads_per_group()
-        resolved_scores = {}
-        for layer_idx in range(self.original_num_layers):
-            scores = self._to_device_tensor(head_importance[layer_idx], self.device)
-            resolved_scores[layer_idx] = scores.reshape(
-                self.original_num_key_value_heads,
-                query_heads_per_group,
-            ).mean(dim=1).cpu()
-        return resolved_scores
-
     @staticmethod
     def _copy_tensor(target_tensor: torch.Tensor, source_tensor: torch.Tensor) -> None:
         if tuple(target_tensor.shape) != tuple(source_tensor.shape):
@@ -312,6 +267,7 @@ class WidthPruner(_BasePruner):
         return embedding_importance if torch.is_tensor(embedding_importance) else torch.as_tensor(embedding_importance)
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.attention_query")
 class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
     def prune(
         self,
@@ -380,27 +336,21 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
         )
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.attention_group")
 class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
-    def prune(
-        self,
-        pruner: WidthPruner,
-        head_importance=None,
-        target_group: int | None = None,
-        group_importance=None,
-    ):
-        if target_group is None:
-            raise TypeError("target_group must be provided.")
-
+    def prune(self, pruner: WidthPruner, group_importance, target_group: int):
         query_heads_per_group = pruner._query_heads_per_group()
         if target_group >= pruner.original_num_key_value_heads:
             return pruner._warn_and_abort("target_group does not remove any attention group.")
         if target_group <= 0:
             return pruner._warn_and_abort("target_group must be a positive integer.")
 
-        resolved_group_scores = pruner._resolve_attention_group_scores(
-            head_importance=head_importance,
-            group_importance=group_importance,
+        pruner._validate_layer_score_map(
+            score_map=group_importance,
+            score_name="group_importance",
+            expected_numel=pruner.original_num_key_value_heads,
         )
+        resolved_group_scores = group_importance
 
         new_config = pruner._clone_config()
         pruner.adapter.set_num_attention_heads(new_config, target_group * query_heads_per_group)
@@ -464,6 +414,7 @@ class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
         )
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.mlp")
 class MLPPruningStrategy(BaseElementPruningStrategy):
     def prune(
         self,
@@ -530,6 +481,7 @@ class MLPPruningStrategy(BaseElementPruningStrategy):
         )
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.embedding_channels")
 class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
     def prune(
         self,

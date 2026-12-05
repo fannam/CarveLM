@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from carve_lm._pruning.executors import build_layerwise_plan, kept_layer_indices_from_plan
+from carve_lm._pruning.types import DiscoveryContext, LayerMetadata, PruningPlan, PruningResult
 
-from ...language.pruners._engine.types import DiscoveryContext, LayerMetadata, PruningPlan, PruningResult
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
 from ._utils import append_pruning_history, clone_or_share

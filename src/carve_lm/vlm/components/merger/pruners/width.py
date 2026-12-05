@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import torch
 
-from ...language.pruners._engine.types import (
+from carve_lm._pruning.types import (
     DiscoveryContext,
     LayerMetadata,
     PruningGroup,
@@ -10,6 +10,7 @@ from ...language.pruners._engine.types import (
     PruningResult,
     SliceSpec,
 )
+
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
 from ._utils import append_pruning_history, clone_or_share, slice_linear, sorted_topk_indices

@@ -6,6 +6,8 @@ from typing import Dict, Set
 
 from transformers import PreTrainedModel
 
+from carve_lm._adapters import resolve_model_adapter
+
 from ._protocol import ModelAdapter as BaseModelAdapter
 from .utils import reindex_kept_layers
 
@@ -13,9 +15,7 @@ logger = logging.getLogger(__name__)
 
 
 class _BasePruner:
-    # Domain hook — each domain binds its own ``resolve_model_adapter`` on the
-    # facade subclasses (see the per-domain ``_base.py`` shims).
-    _resolve_model_adapter = None
+    _resolve_model_adapter = staticmethod(resolve_model_adapter)
 
     def __init__(
         self,
@@ -28,9 +28,12 @@ class _BasePruner:
         self.device = device
 
 
-class _BaseLayerPruner(_BasePruner):
+class ComponentPruner(_BasePruner):
     """
-    Prune the lowest-importance attention or MLP layers.
+    Level-2 (layer-level) pruner: replaces the lowest-importance attention or
+    MLP sublayers with identity pass-throughs, scored by any layer-level
+    estimator (e.g. ``similarity.layer``). Shapes are unchanged, so pruned
+    models save with ``save_pretrained`` and reload via the auto-model helpers.
     """
 
     def __init__(
@@ -97,9 +100,10 @@ class _BaseLayerPruner(_BasePruner):
         return pruned_model
 
 
-class _BaseBlockPruner(_BasePruner):
+class DepthBlockPruner(_BasePruner):
     """
-    Perform depth pruning by removing contiguous decoder blocks.
+    Level-3 depth pruner: greedily selects non-overlapping low-importance
+    windows of ``block_size`` consecutive decoder layers and deletes them.
     """
 
     def __init__(
