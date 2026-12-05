@@ -142,7 +142,7 @@ class TaylorToyConfig:
     head_dim: int = 2
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "TaylorToyConfig":
+    def from_dict(cls, payload: dict) -> TaylorToyConfig:
         return cls(**payload)
 
     def to_dict(self) -> dict:
@@ -228,7 +228,7 @@ def manual_taylor_score(model: TaylorToyLM, dataloader: DataLoader, variant: str
         return float(((weight * first) - 0.5 * (weight * second * weight)).abs().sum().item())
     if variant == "vectorize":
         return float(torch.abs((weight * first).sum()).item())
-    raise AssertionError("Unknown variant {}".format(variant))
+    raise AssertionError(f"Unknown variant {variant}")
 
 
 @torch.no_grad()

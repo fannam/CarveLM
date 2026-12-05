@@ -22,7 +22,7 @@ def main():
     print(f"Loading base model {model_id}...")
 
     # Load model
-    model = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float32)
     orig_size = get_model_size_mb(model)
     print(f"Original model footprint: {orig_size:.2f} MB")
 
@@ -46,7 +46,7 @@ def main():
     print(f"Saved quantized model to {save_dir}")
 
     # Reload quantized model
-    reloaded_base = AutoModelForCausalLM.from_pretrained(model_id, torch_dtype=torch.float32)
+    reloaded_base = AutoModelForCausalLM.from_pretrained(model_id, dtype=torch.float32)
     reloaded_model = load_quantized(save_dir, base_model=reloaded_base)
     print(f"Reloaded quantized model successfully: {type(reloaded_model).__name__}")
 

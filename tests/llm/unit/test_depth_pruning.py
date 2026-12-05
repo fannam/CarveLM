@@ -29,7 +29,7 @@ def test_importance_strategy_keeps_highest_scoring_layers_in_order():
     assert result.plan.metadata["pruned_layer_indices"] == [1, 3, 4]
     assert result.model.config.num_hidden_layers == 3
     kept = _layer_fingerprints(result.model)
-    for kept_weight, original_idx in zip(kept, [0, 2, 5]):
+    for kept_weight, original_idx in zip(kept, [0, 2, 5], strict=True):
         torch.testing.assert_close(kept_weight, original[original_idx])
 
 

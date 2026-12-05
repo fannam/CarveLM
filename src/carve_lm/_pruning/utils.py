@@ -67,7 +67,7 @@ def reindex_kept_layers(model, layers, kept_original_indices) -> None:
     """
     kept = [int(idx) for idx in kept_original_indices]
     if len(kept) != len(layers):
-        raise ValueError("Got {} kept indices for {} layers.".format(len(kept), len(layers)))
+        raise ValueError(f"Got {len(kept)} kept indices for {len(layers)} layers.")
 
     for new_idx, layer in enumerate(layers):
         for module in layer.modules():

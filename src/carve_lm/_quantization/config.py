@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from enum import Enum
-from typing import Any, Sequence
+from typing import Any
 
 
 class QuantPrecision(str, Enum):
@@ -84,7 +85,7 @@ class QuantConfig:
         return payload
 
     @classmethod
-    def from_dict(cls, payload: dict[str, Any]) -> "QuantConfig":
+    def from_dict(cls, payload: dict[str, Any]) -> QuantConfig:
         return cls(**payload)
 
 

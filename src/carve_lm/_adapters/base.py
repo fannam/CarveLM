@@ -3,8 +3,9 @@ from __future__ import annotations
 import copy
 import inspect
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any, Sequence
+from typing import Any
 
 import torch.nn as nn
 from transformers import PreTrainedModel
@@ -93,10 +94,7 @@ class BaseModelAdapter(ABC):
     def ensure_supported(self, model: nn.Module) -> None:
         if not self.matches(model):
             raise TypeError(
-                "Model must be an instance of {} for adapter '{}'.".format(
-                    self.model_cls.__name__,
-                    self.name,
-                )
+                f"Model must be an instance of {self.model_cls.__name__} for adapter '{self.name}'."
             )
 
     def clone_config(self, model: PreTrainedModel):
@@ -203,7 +201,7 @@ class BaseModelAdapter(ABC):
         for name, candidate in model.named_modules():
             if candidate is module:
                 return name
-        raise KeyError("Unable to resolve module path for {}.".format(type(module).__name__))
+        raise KeyError(f"Unable to resolve module path for {type(module).__name__}.")
 
     def model_class_path(self, model: nn.Module) -> str:
         self.ensure_supported(model)
@@ -224,12 +222,12 @@ class BaseModelAdapter(ABC):
                 for key, value in vars(config).items()
                 if not key.startswith("_") and _is_json_like(value)
             }
-        raise TypeError("Unsupported config type {}.".format(type(config).__name__))
+        raise TypeError(f"Unsupported config type {type(config).__name__}.")
 
     def config_from_dict(self, config_cls: type, payload: dict[str, Any]):
         if hasattr(config_cls, "from_dict") and inspect.ismethod(config_cls.from_dict):
             return config_cls.from_dict(payload)
-        if hasattr(config_cls, "from_dict") and callable(getattr(config_cls, "from_dict")):
+        if hasattr(config_cls, "from_dict") and callable(config_cls.from_dict):
             return config_cls.from_dict(payload)
         try:
             return config_cls(**payload)
@@ -280,14 +278,12 @@ class BaseModelAdapter(ABC):
             head_dim = self._infer_head_dim(model, layer)
         head_dim = int(head_dim)
         if head_dim <= 0:
-            raise ValueError("Unable to infer head_dim for {}.".format(type(attention_module).__name__))
+            raise ValueError(f"Unable to infer head_dim for {type(attention_module).__name__}.")
         q_features = projections.q_proj.out_features
         kv_features = projections.k_proj.out_features
         if q_features % head_dim or kv_features % head_dim:
             raise ValueError(
-                "q_proj ({}) and k_proj ({}) widths must be multiples of head_dim ({}).".format(
-                    q_features, kv_features, head_dim
-                )
+                f"q_proj ({q_features}) and k_proj ({kv_features}) widths must be multiples of head_dim ({head_dim})."
             )
         num_heads = q_features // head_dim
         num_key_value_heads = kv_features // head_dim
@@ -378,12 +374,12 @@ class BaseModelAdapter(ABC):
 
     @staticmethod
     def patch_decoder_config(config, attr: str, value: int) -> None:
-        if hasattr(config, "text_config") and getattr(config, "text_config") is not None:
+        if hasattr(config, "text_config") and config.text_config is not None:
             setattr(config.text_config, attr, int(value))
         if hasattr(config, attr):
             setattr(config, attr, int(value))
         if not hasattr(config, attr) and not (
-            hasattr(config, "text_config") and getattr(config, "text_config") is not None
+            hasattr(config, "text_config") and config.text_config is not None
         ):
             setattr(config, attr, int(value))
 

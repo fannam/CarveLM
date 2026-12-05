@@ -8,7 +8,7 @@ from carve_lm._pruning.config import DepthLayerConfig as _SharedDepthLayerConfig
 
 def _validate_ratio(name: str, value: float) -> None:
     if not 0.0 <= value < 1.0:
-        raise ValueError("{} must be in [0.0, 1.0).".format(name))
+        raise ValueError(f"{name} must be in [0.0, 1.0).")
 
 
 @dataclass(frozen=True)
@@ -25,7 +25,7 @@ class EstimatorSpec:
         return {"name": self.name, "kwargs": dict(self.kwargs)}
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "EstimatorSpec":
+    def from_dict(cls, payload: dict) -> EstimatorSpec:
         return cls(name=payload["name"], kwargs=dict(payload.get("kwargs", {})))
 
 
@@ -56,7 +56,7 @@ class WidthChannelConfig:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthChannelConfig":
+    def from_dict(cls, payload: dict) -> WidthChannelConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])

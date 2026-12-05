@@ -24,7 +24,7 @@ def _to_1d_long(value: Any) -> torch.Tensor:
     if tensor.ndim == 0:
         tensor = tensor.unsqueeze(0)
     if tensor.ndim != 1:
-        raise ValueError("Token fields must be 1D per sample; received shape {}.".format(tuple(tensor.shape)))
+        raise ValueError(f"Token fields must be 1D per sample; received shape {tuple(tensor.shape)}.")
     return tensor.long()
 
 
@@ -87,9 +87,7 @@ class DistillationCollator:
             batch = self._collate_mapping(samples)
         else:
             raise TypeError(
-                "Distillation samples must be strings or mappings with either '{}' or 'input_ids'.".format(
-                    self.text_field
-                )
+                f"Distillation samples must be strings or mappings with either '{self.text_field}' or 'input_ids'."
             )
 
         if self.return_labels and "labels" not in batch:

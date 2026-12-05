@@ -106,7 +106,7 @@ def load_pruned_result(
 
 
 def _config_from_dict(config_cls, payload: dict[str, Any]):
-    if hasattr(config_cls, "from_dict") and callable(getattr(config_cls, "from_dict")):
+    if hasattr(config_cls, "from_dict") and callable(config_cls.from_dict):
         return config_cls.from_dict(payload)
     try:
         return config_cls(**payload)

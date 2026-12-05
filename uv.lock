@@ -382,9 +382,9 @@ wheels = [
 
 [[package]]
 name = "carve-lm"
-version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "safetensors" },
     { name = "torch" },
     { name = "tqdm" },
     { name = "transformers" },
@@ -422,6 +422,7 @@ requires-dist = [
     { name = "peft", marker = "extra == 'train'", specifier = ">=0.10.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.5.0" },
+    { name = "safetensors", specifier = ">=0.4.3" },
     { name = "torch", specifier = ">=2.6.0" },
     { name = "torchvision", marker = "extra == 'validation'", specifier = ">=0.15.0" },
     { name = "tqdm", specifier = ">=4.65.0" },

@@ -136,7 +136,7 @@ def masked_ot_loss(
         raise ValueError("OT loss mask does not contain any valid tokens.")
 
     losses = []
-    for proj, s_feat, t_feat in zip(projectors, student_feats, teacher_feats):
+    for proj, s_feat, t_feat in zip(projectors, student_feats, teacher_feats, strict=True):
         projected = proj(s_feat.float())
         target = t_feat.detach().to(device=projected.device, dtype=torch.float32)
         for batch_idx in range(loss_mask.size(0)):

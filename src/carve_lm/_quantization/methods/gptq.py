@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -63,8 +64,8 @@ def _inverse_hessian_cholesky(H: torch.Tensor, damp_percent: float) -> torch.Ten
         except torch.linalg.LinAlgError:
             if attempt == _MAX_DAMPING_RETRIES:
                 raise RuntimeError(
-                    "GPTQ: Hessian is not positive definite even with damp_percent={:.4g}. "
-                    "Use more calibration data or a larger damp_percent.".format(damp)
+                    f"GPTQ: Hessian is not positive definite even with damp_percent={damp:.4g}. "
+                    "Use more calibration data or a larger damp_percent."
                 ) from None
             logger.warning("GPTQ: Cholesky failed with damp_percent=%.4g; retrying with %.4g.", damp, damp * 10)
             damp *= 10

@@ -7,8 +7,7 @@ Strategies live in ``PRUNING_STRATEGY_REGISTRY``; register a
 from __future__ import annotations
 
 import copy
-import warnings
-from typing import Mapping
+from collections.abc import Mapping
 
 import torch
 import torch.nn as nn
@@ -24,7 +23,7 @@ PRUNING_STRATEGY_REGISTRY: Registry[type] = Registry("pruning strategy")
 class BaseElementPruningStrategy:
     """Extension point for element-level pruning strategies."""
 
-    def prune(self, pruner: "WidthPruner", **kwargs):
+    def prune(self, pruner: WidthPruner, **kwargs):
         raise NotImplementedError
 
 
@@ -61,10 +60,6 @@ class WidthPruner(_BasePruner):
         self.original_hidden_size = self.adapter.hidden_size(self.model)
         self.head_dim = attention.head_dim
 
-    @staticmethod
-    def _warn_and_abort(message: str):
-        warnings.warn(message, stacklevel=2)
-        return None
 
     def _clone_config(self):
         return copy.deepcopy(self.model.config)
@@ -85,23 +80,20 @@ class WidthPruner(_BasePruner):
     def _annotate_pruned_model(self, pruned_model, strategy_name: str, **metadata):
         history = list(getattr(pruned_model.config, "pruning_history", []))
         history.append({"strategy": strategy_name, **metadata})
-        setattr(pruned_model.config, "pruning_history", history)
-        setattr(pruned_model.config, "last_pruning_strategy", strategy_name)
+        pruned_model.config.pruning_history = history
+        pruned_model.config.last_pruning_strategy = strategy_name
         return pruned_model
 
     def _normalize_strategy_name(self, strategy_name: str) -> str:
         registry = type(self)._strategy_registry
         if strategy_name in registry:
             return strategy_name
-        prefixed_name = "element.{}".format(strategy_name)
+        prefixed_name = f"element.{strategy_name}"
         if prefixed_name in registry:
             return prefixed_name
         available = ", ".join(self.available_strategies()) or "<empty>"
         raise KeyError(
-            "Unknown element pruning strategy '{}'. Available: {}.".format(
-                strategy_name,
-                available,
-            )
+            f"Unknown element pruning strategy '{strategy_name}'. Available: {available}."
         )
 
     def available_strategies(self) -> tuple[str, ...]:
@@ -160,10 +152,7 @@ class WidthPruner(_BasePruner):
         missing_layers = [layer_idx for layer_idx in range(self.original_num_layers) if layer_idx not in score_map]
         if missing_layers:
             raise ValueError(
-                "{} is missing scores for layers {}.".format(
-                    score_name,
-                    missing_layers,
-                )
+                f"{score_name} is missing scores for layers {missing_layers}."
             )
 
         for layer_idx in range(self.original_num_layers):
@@ -171,25 +160,15 @@ class WidthPruner(_BasePruner):
             tensor = scores if torch.is_tensor(scores) else torch.as_tensor(scores)
             if tensor.ndim != 1:
                 raise ValueError(
-                    "{}[{}] must be a 1D tensor.".format(score_name, layer_idx)
+                    f"{score_name}[{layer_idx}] must be a 1D tensor."
                 )
             if expected_numel is not None and tensor.numel() != expected_numel:
                 raise ValueError(
-                    "{}[{}] must contain {} scores, received {}.".format(
-                        score_name,
-                        layer_idx,
-                        expected_numel,
-                        tensor.numel(),
-                    )
+                    f"{score_name}[{layer_idx}] must contain {expected_numel} scores, received {tensor.numel()}."
                 )
             if min_numel is not None and tensor.numel() < min_numel:
                 raise ValueError(
-                    "{}[{}] must contain at least {} scores, received {}.".format(
-                        score_name,
-                        layer_idx,
-                        min_numel,
-                        tensor.numel(),
-                    )
+                    f"{score_name}[{layer_idx}] must contain at least {min_numel} scores, received {tensor.numel()}."
                 )
 
     @staticmethod
@@ -222,10 +201,7 @@ class WidthPruner(_BasePruner):
     def _copy_tensor(target_tensor: torch.Tensor, source_tensor: torch.Tensor) -> None:
         if tuple(target_tensor.shape) != tuple(source_tensor.shape):
             raise ValueError(
-                "Shape mismatch. Expected {}, got {}.".format(
-                    tuple(target_tensor.shape),
-                    tuple(source_tensor.shape),
-                )
+                f"Shape mismatch. Expected {tuple(target_tensor.shape)}, got {tuple(source_tensor.shape)}."
             )
         target_tensor.data.copy_(
             source_tensor.to(device=target_tensor.device, dtype=target_tensor.dtype)
@@ -276,18 +252,19 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
         target_num_attention_heads: int,
     ):
         if target_num_attention_heads % pruner.original_num_key_value_heads != 0:
-            return pruner._warn_and_abort("Number of query heads is invalid.")
+            raise ValueError(
+                f"target_num_attention_heads ({target_num_attention_heads}) must be a multiple of "
+                f"num_key_value_heads ({pruner.original_num_key_value_heads})."
+            )
         if target_num_attention_heads == pruner.original_num_attention_heads:
-            return pruner._warn_and_abort("No attention heads need to be removed.")
+            raise ValueError("No attention heads need to be removed.")
         if target_num_attention_heads > pruner.original_num_attention_heads:
-            return pruner._warn_and_abort(
+            raise ValueError(
                 "New number of attention heads must not exceed the original one."
             )
         if target_num_attention_heads < pruner.original_num_key_value_heads:
-            return pruner._warn_and_abort(
-                "Number of attention heads must be at least {}.".format(
-                    pruner.original_num_key_value_heads
-                )
+            raise ValueError(
+                f"Number of attention heads must be at least {pruner.original_num_key_value_heads}."
             )
 
         pruner._validate_layer_score_map(
@@ -304,7 +281,7 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
 
         source_layers = pruner.adapter.get_layers(pruner.model)
         target_layers = pruner.adapter.get_layers(new_model)
-        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers)):
+        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers, strict=True)):
             source_scores = pruner._to_device_tensor(head_importance[layer_idx], pruner.device)
             keep_indices = pruner._sorted_topk_indices(
                 source_scores,
@@ -341,9 +318,9 @@ class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
     def prune(self, pruner: WidthPruner, group_importance, target_group: int):
         query_heads_per_group = pruner._query_heads_per_group()
         if target_group >= pruner.original_num_key_value_heads:
-            return pruner._warn_and_abort("target_group does not remove any attention group.")
+            raise ValueError("target_group does not remove any attention group.")
         if target_group <= 0:
-            return pruner._warn_and_abort("target_group must be a positive integer.")
+            raise ValueError("target_group must be a positive integer.")
 
         pruner._validate_layer_score_map(
             score_map=group_importance,
@@ -362,7 +339,7 @@ class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
         source_layers = pruner.adapter.get_layers(pruner.model)
         target_layers = pruner.adapter.get_layers(new_model)
 
-        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers)):
+        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers, strict=True)):
             group_scores = pruner._to_device_tensor(resolved_group_scores[layer_idx], pruner.device)
             keep_groups = pruner._sorted_topk_indices(group_scores, target_group)
 
@@ -423,11 +400,11 @@ class MLPPruningStrategy(BaseElementPruningStrategy):
         target_num_neurons: int,
     ):
         if target_num_neurons >= pruner.original_intermediate_size:
-            return pruner._warn_and_abort(
+            raise ValueError(
                 "target_num_neurons is larger than or equal to the original intermediate size."
             )
         if target_num_neurons <= 0:
-            return pruner._warn_and_abort("target_num_neurons must be a positive integer.")
+            raise ValueError("target_num_neurons must be a positive integer.")
 
         pruner._validate_layer_score_map(
             score_map=neuron_importance,
@@ -490,21 +467,18 @@ class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
         target_embedding_size: int,
     ):
         if target_embedding_size >= pruner.original_hidden_size:
-            return pruner._warn_and_abort(
+            raise ValueError(
                 "target_embedding_size is larger than or equal to the original hidden size."
             )
         if target_embedding_size <= 0:
-            return pruner._warn_and_abort("target_embedding_size must be a positive integer.")
+            raise ValueError("target_embedding_size must be a positive integer.")
 
         global_scores = pruner._global_embedding_scores(embedding_importance)
         if global_scores.ndim != 1:
             raise ValueError("embedding_importance must resolve to a 1D tensor.")
         if target_embedding_size > global_scores.numel():
             raise ValueError(
-                "target_embedding_size={} exceeds available channels {}.".format(
-                    target_embedding_size,
-                    global_scores.numel(),
-                )
+                f"target_embedding_size={target_embedding_size} exceeds available channels {global_scores.numel()}."
             )
 
         new_config = pruner._clone_config()
@@ -538,7 +512,7 @@ class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
 
         source_layers = pruner.adapter.get_layers(pruner.model)
         target_layers = pruner.adapter.get_layers(new_model)
-        for source_layer, target_layer in zip(source_layers, target_layers):
+        for source_layer, target_layer in zip(source_layers, target_layers, strict=True):
             pruner._copy_tensor(
                 pruner.adapter.get_input_layernorm(target_layer).weight,
                 pruner.adapter.get_input_layernorm(source_layer).weight.data[keep_indices],

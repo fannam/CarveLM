@@ -54,8 +54,8 @@ def main() -> None:
             max_length=args.max_length,
         )
         batch["labels"] = [
-            [token if mask else -100 for token, mask in zip(input_ids, attention_mask)]
-            for input_ids, attention_mask in zip(batch["input_ids"], batch["attention_mask"])
+            [token if mask else -100 for token, mask in zip(input_ids, attention_mask, strict=True)]
+            for input_ids, attention_mask in zip(batch["input_ids"], batch["attention_mask"], strict=True)
         ]
         return batch
 

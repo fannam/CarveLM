@@ -29,14 +29,17 @@ class Qwen2_5_VLModelAdapter(DecoderModelAdapter):
             if len(layers) == 0:
                 return False
             first_layer = layers[0]
-            attention = getattr(first_layer, "self_attn")
+            attention = first_layer.self_attn
             if hasattr(attention, "q_norm") and hasattr(attention, "k_norm"):
                 return False
-            getattr(first_layer, "mlp")
-            getattr(first_layer, "input_layernorm")
-            getattr(first_layer, "post_attention_layernorm")
-            getattr(language_model, "embed_tokens")
-            getattr(language_model, "norm")
+            # Each access raises AttributeError when the layout does not match.
+            _probe = (
+                first_layer.mlp,
+                first_layer.input_layernorm,
+                first_layer.post_attention_layernorm,
+                language_model.embed_tokens,
+                language_model.norm,
+            )
         except (AttributeError, IndexError, TypeError):
             return False
         return True

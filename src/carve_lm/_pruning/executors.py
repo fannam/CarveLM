@@ -105,10 +105,7 @@ def select_channelwise_plan(
     round_to = config.round_to or context.num_attention_heads
     if round_to % group_width != 0:
         raise ValueError(
-            "round_to={} must be a multiple of the channel bundle width {}.".format(
-                round_to,
-                group_width,
-            )
+            f"round_to={round_to} must be a multiple of the channel bundle width {group_width}."
         )
 
     raw_keep_hidden -= raw_keep_hidden % round_to
@@ -173,12 +170,12 @@ def select_layer_indices(
     """
     if target_num_layers > num_layers:
         raise ValueError(
-            "target_num_layers={} exceeds the model depth {}.".format(target_num_layers, num_layers)
+            f"target_num_layers={target_num_layers} exceeds the model depth {num_layers}."
         )
     if keep_strategy == "prefix":
         return tuple(range(target_num_layers))
     if keep_strategy != "importance":
-        raise ValueError("Unknown keep_strategy {!r}.".format(keep_strategy))
+        raise ValueError(f"Unknown keep_strategy {keep_strategy!r}.")
     if layer_scores is None:
         raise ValueError(
             "keep_strategy='importance' requires layer_scores (one score per layer, higher = more important). "
@@ -189,7 +186,7 @@ def select_layer_indices(
     else:
         scores = [float(value) for value in layer_scores]
     if len(scores) != num_layers:
-        raise ValueError("layer_scores must contain {} scores, got {}.".format(num_layers, len(scores)))
+        raise ValueError(f"layer_scores must contain {num_layers} scores, got {len(scores)}.")
     ranked = sorted(range(num_layers), key=lambda idx: (-scores[idx], idx))
     return tuple(sorted(ranked[:target_num_layers]))
 
@@ -216,11 +213,11 @@ def build_layerwise_plan(
     scores = {}
     if layer_scores is not None:
         values = layer_scores if isinstance(layer_scores, dict) else dict(enumerate(layer_scores))
-        scores = {"{}.{}".format(group_prefix, idx): float(values[idx]) for idx in range(num_layers)}
+        scores = {f"{group_prefix}.{idx}": float(values[idx]) for idx in range(num_layers)}
     return PruningPlan(
         mode="layer",
-        selected_group_ids=tuple("{}.{}".format(group_prefix, idx) for idx in selected_layer_indices),
-        pruned_group_ids=tuple("{}.{}".format(group_prefix, idx) for idx in pruned_layer_indices),
+        selected_group_ids=tuple(f"{group_prefix}.{idx}" for idx in selected_layer_indices),
+        pruned_group_ids=tuple(f"{group_prefix}.{idx}" for idx in pruned_layer_indices),
         scores=scores,
         metadata={
             "target_num_layers": config.target_num_layers,
@@ -416,7 +413,7 @@ def apply_channelwise_plan(
         )
 
     adapter.patch_model_hidden_size(pruned_model, new_hidden_size)
-    setattr(pruned_model.config, "head_dim", new_head_dim)
+    pruned_model.config.head_dim = new_head_dim
     _append_pruning_history(pruned_model, plan)
     return pruned_model
 
@@ -648,9 +645,9 @@ def _slice_linear(
 
 def _slice_norm(norm: nn.Module, keep_indices: list[int]) -> nn.Module:
     new_norm = copy.deepcopy(norm)
-    if hasattr(new_norm, "weight") and getattr(new_norm, "weight") is not None:
+    if hasattr(new_norm, "weight") and new_norm.weight is not None:
         new_norm.weight = nn.Parameter(norm.weight.data[keep_indices].clone())
-    if hasattr(new_norm, "bias") and getattr(new_norm, "bias") is not None:
+    if hasattr(new_norm, "bias") and new_norm.bias is not None:
         new_norm.bias = nn.Parameter(norm.bias.data[keep_indices].clone())
     if hasattr(new_norm, "normalized_shape"):
         new_norm.normalized_shape = (len(keep_indices),)
@@ -660,8 +657,8 @@ def _slice_norm(norm: nn.Module, keep_indices: list[int]) -> nn.Module:
 def _append_pruning_history(model, plan: PruningPlan) -> None:
     history = list(getattr(model.config, "pruning_history", []))
     history.append(plan.to_dict())
-    setattr(model.config, "pruning_history", history)
-    setattr(model.config, "last_pruning_mode", plan.mode)
+    model.config.pruning_history = history
+    model.config.last_pruning_mode = plan.mode
 
 
 def _is_tied_embedding(model, adapter: BaseModelAdapter) -> bool:

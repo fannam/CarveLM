@@ -17,7 +17,7 @@ def main() -> None:
         model,
         WidthGroupConfig(
             pruning_ratio=0.2,
-            estimator=EstimatorSpec("magnitude.group", {"norm": "l1"}),
+            estimator=EstimatorSpec("taylor.group", {"variant": "param_first"}),
         ),
         device="cpu",
     )

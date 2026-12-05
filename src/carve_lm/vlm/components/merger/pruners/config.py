@@ -6,7 +6,7 @@ from typing import Any
 
 def _validate_ratio(name: str, value: float) -> None:
     if not 0.0 <= value < 1.0:
-        raise ValueError("{} must be in [0.0, 1.0).".format(name))
+        raise ValueError(f"{name} must be in [0.0, 1.0).")
 
 
 @dataclass(frozen=True)
@@ -23,7 +23,7 @@ class EstimatorSpec:
         return {"name": self.name, "kwargs": dict(self.kwargs)}
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "EstimatorSpec":
+    def from_dict(cls, payload: dict) -> EstimatorSpec:
         return cls(name=payload["name"], kwargs=dict(payload.get("kwargs", {})))
 
 
@@ -50,7 +50,7 @@ class WidthConfig:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthConfig":
+    def from_dict(cls, payload: dict) -> WidthConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
@@ -96,7 +96,7 @@ class BridgeChannelConfig:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "BridgeChannelConfig":
+    def from_dict(cls, payload: dict) -> BridgeChannelConfig:
         payload = dict(payload)
         if "language_estimator" in payload:
             payload["language_estimator"] = EstimatorSpec.from_dict(payload["language_estimator"])

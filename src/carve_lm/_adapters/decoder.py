@@ -114,12 +114,15 @@ class GenericDecoderModelAdapter(DecoderModelAdapter):
             if len(layers) == 0:
                 return False
             first_layer = layers[0]
-            getattr(first_layer, "self_attn")
-            getattr(first_layer, "mlp")
-            getattr(first_layer, "input_layernorm")
-            getattr(first_layer, "post_attention_layernorm")
-            getattr(model.model, "embed_tokens")
-            getattr(model.model, "norm")
+            # Each access raises AttributeError when the layout does not match.
+            _probe = (
+                first_layer.self_attn,
+                first_layer.mlp,
+                first_layer.input_layernorm,
+                first_layer.post_attention_layernorm,
+                model.model.embed_tokens,
+                model.model.norm,
+            )
         except (AttributeError, IndexError, TypeError):
             return False
         return True
@@ -127,7 +130,5 @@ class GenericDecoderModelAdapter(DecoderModelAdapter):
     def ensure_supported(self, model: nn.Module) -> None:
         if not self.matches(model):
             raise TypeError(
-                "Model must match the decoder-layout contract for adapter '{}'.".format(
-                    self.name
-                )
+                f"Model must match the decoder-layout contract for adapter '{self.name}'."
             )

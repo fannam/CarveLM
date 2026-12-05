@@ -6,7 +6,7 @@ from typing import Any
 
 def _validate_ratio(name: str, value: float) -> None:
     if not 0.0 <= value < 1.0:
-        raise ValueError("{} must be in [0.0, 1.0).".format(name))
+        raise ValueError(f"{name} must be in [0.0, 1.0).")
 
 
 def _normalize_layers(value):
@@ -29,7 +29,7 @@ class EstimatorSpec:
         return {"name": self.name, "kwargs": dict(self.kwargs)}
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "EstimatorSpec":
+    def from_dict(cls, payload: dict) -> EstimatorSpec:
         return cls(
             name=payload["name"],
             kwargs=dict(payload.get("kwargs", {})),
@@ -72,7 +72,7 @@ class WidthGroupConfig:
         return data
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthGroupConfig":
+    def from_dict(cls, payload: dict) -> WidthGroupConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
@@ -106,7 +106,7 @@ class WidthChannelConfig:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthChannelConfig":
+    def from_dict(cls, payload: dict) -> WidthChannelConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
@@ -137,12 +137,12 @@ class DepthLayerConfig:
             raise ValueError("target_num_layers must be positive.")
         if self.keep_strategy not in DEPTH_KEEP_STRATEGIES:
             raise ValueError(
-                "keep_strategy must be one of {}, got {!r}.".format(sorted(DEPTH_KEEP_STRATEGIES), self.keep_strategy)
+                f"keep_strategy must be one of {sorted(DEPTH_KEEP_STRATEGIES)}, got {self.keep_strategy!r}."
             )
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "DepthLayerConfig":
+    def from_dict(cls, payload: dict) -> DepthLayerConfig:
         return cls(**payload)

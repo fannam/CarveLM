@@ -179,6 +179,13 @@ Notes on estimator meaning:
   `dataloader` and scores channels/heads by activation magnitude.
 - **`magnitude.*`** — data-free; scores from weight norms (`l1`/`l2`).
 - **`taylor.group`** — first/second-order salience from causal-LM loss gradients
+
+> **Choosing a width estimator.** `width.group` defaults to the data-free `magnitude.group`. On a real
+> checkpoint (SmolLM2-135M, 25% of MLP neurons removed, no recovery training) it raised perplexity from
+> 9.4 to about 45,000, worse than random selection (about 30). Weight norms barely track a neuron's actual
+> contribution there. `taylor.group` (needs `labels` in the calibration batches) gave 15.6. Prefer it, or
+> `activation.element` scores, whenever you have calibration data. `tests/slow/` (`pytest -m slow`)
+> reproduces these numbers.
   (decoder-side only, where a task loss exists).
 - **`random.*`** — reproducible random baseline for measuring how much a real
   estimator actually buys you.
@@ -336,8 +343,7 @@ apply_component_pruning_from_config(model, model_adapter="qwen2_5_vl")
 
 Post-pruning supervised fine-tuning and knowledge-distillation scripts live under `scripts/recovery/`:
 
-- `finetune_llama.py` — SFT fine-tuning for Llama models
-- `finetune_qwen.py` — SFT fine-tuning for Qwen models
+- `finetune.py --preset {llama,qwen}` — recovery fine-tuning on WikiText (any setting can be overridden; W&B logging only when `WANDB_API_KEY` is set)
 - `supervised_finetune_accelerate.py` — supervised fine-tuning with Accelerate
 
 ## Development

@@ -17,11 +17,7 @@ def _normalize_pruned_indices(
     for index in normalized:
         if not 0 <= index < num_layers:
             raise ValueError(
-                "{} contains invalid layer index {} for a model with {} language layers.".format(
-                    field_name,
-                    index,
-                    num_layers,
-                )
+                f"{field_name} contains invalid layer index {index} for a model with {num_layers} language layers."
             )
     return normalized
 

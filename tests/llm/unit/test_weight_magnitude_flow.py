@@ -310,3 +310,19 @@ def test_prune_attention_group_validates_group_importance(adapter):
     with pytest.raises(ValueError, match="group_importance"):
         # One score per query head instead of one per KV group.
         pruner.prune_attention_group(group_importance={0: torch.tensor([1.0, 1.0, 10.0, 10.0])}, target_group=1)
+
+
+@pytest.mark.parametrize(
+    "method, kwargs",
+    [
+        ("prune_attention_query", {"head_importance": None, "target_num_attention_heads": 3}),
+        ("prune_attention_group", {"group_importance": None, "target_group": 0}),
+        ("prune_mlp", {"neuron_importance": None, "target_num_neurons": 0}),
+    ],
+)
+def test_width_pruner_rejects_invalid_targets(method, kwargs):
+    from tests.fixtures.synthetic_models import SyntheticCausalLM, SyntheticConfig
+
+    pruner = WidthPruner(SyntheticCausalLM(SyntheticConfig()), device="cpu")
+    with pytest.raises(ValueError):
+        getattr(pruner, method)(**kwargs)

@@ -94,6 +94,6 @@ def test_quantized_weights_are_safetensors_and_legacy_pt_loads(tmp_path):
         tmp_path, base_model=SyntheticCausalLM(config).to(torch.bfloat16), device="cpu"
     )
     for (name, expected), (_, actual) in zip(
-        quantized_model.state_dict().items(), reloaded.state_dict().items()
+        quantized_model.state_dict().items(), reloaded.state_dict().items(), strict=True
     ):
         torch.testing.assert_close(actual, expected, msg=name)

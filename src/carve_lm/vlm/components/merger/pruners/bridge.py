@@ -226,9 +226,7 @@ class BridgeChannelPruner:
         estimate_output = getattr(estimator, "estimate_output_channels", None)
         if estimate_output is None:
             raise TypeError(
-                "Estimator '{}' does not expose estimate_output_channels().".format(
-                    self.config.merger_estimator.name
-                )
+                f"Estimator '{self.config.merger_estimator.name}' does not expose estimate_output_channels()."
             )
         if dataloader is None:
             scores = estimate_output(**self.config.merger_estimator.kwargs)

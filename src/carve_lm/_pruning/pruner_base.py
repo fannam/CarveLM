@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import copy
 import logging
-from typing import Dict, Set
 
 from transformers import PreTrainedModel
 
@@ -45,13 +44,13 @@ class ComponentPruner(_BasePruner):
         super().__init__(model=model, device=device, model_adapter=model_adapter)
 
     @staticmethod
-    def _get_keep_indices(scores, keep_k: int) -> Set[int]:
+    def _get_keep_indices(scores, keep_k: int) -> set[int]:
         if keep_k < 0:
             raise ValueError("keep_k must be non-negative")
         ranked_indices = sorted(range(len(scores)), key=lambda idx: scores[idx], reverse=True)
         return set(ranked_indices[:keep_k])
 
-    def prune(self, importance_scores: Dict[str, list], prune_counts: Dict[str, int]):
+    def prune(self, importance_scores: dict[str, list], prune_counts: dict[str, int]):
         pruned_model = copy.deepcopy(self.model)
         layers = self.adapter.get_layers(pruned_model)
         attention_scores = importance_scores.get("attention", [])
@@ -61,13 +60,13 @@ class ComponentPruner(_BasePruner):
         attention_prune_count = prune_counts.get("attention", 0)
         mlp_prune_count = prune_counts.get("mlp", 0)
         if not 0 <= attention_prune_count <= num_layers:
-            raise ValueError("attention prune count must be between 0 and {}".format(num_layers))
+            raise ValueError(f"attention prune count must be between 0 and {num_layers}")
         if not 0 <= mlp_prune_count <= num_layers:
-            raise ValueError("mlp prune count must be between 0 and {}".format(num_layers))
+            raise ValueError(f"mlp prune count must be between 0 and {num_layers}")
         if attention_scores and len(attention_scores) != num_layers:
-            raise ValueError("attention importance must contain {} scores".format(num_layers))
+            raise ValueError(f"attention importance must contain {num_layers} scores")
         if mlp_scores and len(mlp_scores) != num_layers:
-            raise ValueError("mlp importance must contain {} scores".format(num_layers))
+            raise ValueError(f"mlp importance must contain {num_layers} scores")
         if attention_prune_count and not attention_scores:
             raise ValueError("attention importance scores are required to prune attention layers")
         if mlp_prune_count and not mlp_scores:
@@ -140,11 +139,8 @@ class DepthBlockPruner(_BasePruner):
 
         if len(selected_starts) != num_blocks_to_prune:
             raise ValueError(
-                "Unable to select {} non-overlapping blocks of size {} from {} layers.".format(
-                    num_blocks_to_prune,
-                    block_size,
-                    self.original_num_layers,
-                )
+                f"Unable to select {num_blocks_to_prune} non-overlapping blocks of size "
+                f"{block_size} from {self.original_num_layers} layers."
             )
 
         return sorted(selected_starts), sorted(occupied_layers)
@@ -154,23 +150,17 @@ class DepthBlockPruner(_BasePruner):
             raise ValueError("block_size must be a positive integer")
         if block_size > self.original_num_layers:
             raise ValueError(
-                "block_size must be less than or equal to {}".format(self.original_num_layers)
+                f"block_size must be less than or equal to {self.original_num_layers}"
             )
 
         expected_scores = self.original_num_layers - block_size + 1
         if len(block_importance) != expected_scores:
             raise ValueError(
-                "block_importance must contain {} scores for block_size={}".format(
-                    expected_scores,
-                    block_size,
-                )
+                f"block_importance must contain {expected_scores} scores for block_size={block_size}"
             )
         if not 1 <= num_block_to_prune <= expected_scores:
             raise ValueError(
-                "num_block_to_prune must be in [1, {}] for block_size={}".format(
-                    expected_scores,
-                    block_size,
-                )
+                f"num_block_to_prune must be in [1, {expected_scores}] for block_size={block_size}"
             )
 
         block_start_indices, layers_to_prune = self._select_non_overlapping_blocks(

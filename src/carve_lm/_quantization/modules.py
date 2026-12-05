@@ -118,7 +118,7 @@ class QuantizedLinear(nn.Module):
         linear: nn.Linear,
         config: QuantConfig,
         input_scale: torch.Tensor | None = None,
-    ) -> "QuantizedLinear":
+    ) -> QuantizedLinear:
         """
         Construct a QuantizedLinear layer from a float nn.Linear layer and QuantConfig.
 

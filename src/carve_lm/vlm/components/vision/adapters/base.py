@@ -70,7 +70,7 @@ class BaseVisionAdapter:
     def ensure_supported(self, model: nn.Module) -> None:
         if not self.matches(model):
             raise TypeError(
-                "Model must match the vision adapter contract for '{}'.".format(self.name)
+                f"Model must match the vision adapter contract for '{self.name}'."
             )
 
     def get_visual_model(self, model: nn.Module) -> nn.Module:
@@ -186,7 +186,7 @@ class BaseVisionAdapter:
         for name, candidate in model.named_modules():
             if candidate is module:
                 return name
-        raise KeyError("Unable to resolve module path for {}.".format(type(module).__name__))
+        raise KeyError(f"Unable to resolve module path for {type(module).__name__}.")
 
     def model_class_path(self, model: nn.Module) -> str:
         self.ensure_supported(model)
@@ -207,7 +207,7 @@ class BaseVisionAdapter:
                 for key, value in vars(config).items()
                 if not key.startswith("_")
             }
-        raise TypeError("Unsupported config type {}.".format(type(config).__name__))
+        raise TypeError(f"Unsupported config type {type(config).__name__}.")
 
     def patch_attention_metadata(
         self,

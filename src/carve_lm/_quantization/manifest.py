@@ -97,7 +97,7 @@ def load_quantized(
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found at {manifest_path}")
 
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
 
     quantized_modules = manifest.get("quantized_modules", {})

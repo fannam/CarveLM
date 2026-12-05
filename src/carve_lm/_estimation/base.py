@@ -4,7 +4,8 @@ import gc
 import logging
 import math
 from collections import defaultdict
-from typing import Any, Dict, List, MutableMapping, Sequence
+from collections.abc import MutableMapping, Sequence
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -18,14 +19,14 @@ from carve_lm._core.scoring import calculate_importance
 logger = logging.getLogger(__name__)
 
 
-def _move_batch_to_device(batch: MutableMapping[str, Any], device: str) -> Dict[str, Any]:
+def _move_batch_to_device(batch: MutableMapping[str, Any], device: str) -> dict[str, Any]:
     return {
         key: value.to(device) if torch.is_tensor(value) else value
         for key, value in batch.items()
     }
 
 
-def _prepare_causal_lm_inputs(batch: MutableMapping[str, Any], device: str) -> Dict[str, Any]:
+def _prepare_causal_lm_inputs(batch: MutableMapping[str, Any], device: str) -> dict[str, Any]:
     inputs = _move_batch_to_device(batch, device)
     if "input_ids" not in inputs:
         raise ValueError("Batch must contain `input_ids` for causal language modeling.")
@@ -67,10 +68,8 @@ def _flatten_hidden_state_mask(
     expected_shape = tuple(hidden_states.shape[:-1])
     if tuple(attention_mask.shape) != expected_shape:
         raise ValueError(
-            "attention_mask shape {} must match hidden state shape {} without the hidden dimension.".format(
-                tuple(attention_mask.shape),
-                expected_shape,
-            )
+            f"attention_mask shape {tuple(attention_mask.shape)} must match hidden state "
+            f"shape {expected_shape} without the hidden dimension."
         )
     return attention_mask.reshape(-1).bool()
 
@@ -106,7 +105,7 @@ class _ActivationAccumulator:
         self.count = 0
 
         if self.agg not in {"sum", "mean", "l2", "var"}:
-            raise ValueError("Unknown agg: {}.".format(agg))
+            raise ValueError(f"Unknown agg: {agg}.")
 
         self.total = (
             torch.zeros(width, device=device, dtype=torch.float32)
@@ -244,7 +243,7 @@ class _BaseActivationElementEstimator(_BaseEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[int, torch.Tensor]:
+    ) -> dict[int, torch.Tensor]:
         self.model.eval()
         layers = self.adapter.get_layers(self.model)
         handles = [self.adapter.get_attention_handles(self.model, layer) for layer in layers]
@@ -289,7 +288,7 @@ class _BaseActivationElementEstimator(_BaseEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[int, torch.Tensor]:
+    ) -> dict[int, torch.Tensor]:
         self.model.eval()
         layers = self.adapter.get_layers(self.model)
         handles = [self.adapter.get_attention_handles(self.model, layer) for layer in layers]
@@ -340,9 +339,9 @@ class _BaseActivationElementEstimator(_BaseEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[int, torch.Tensor]:
+    ) -> dict[int, torch.Tensor]:
         self.model.eval()
-        importance_by_layer: Dict[int, _ActivationAccumulator] = {}
+        importance_by_layer: dict[int, _ActivationAccumulator] = {}
         hooks = []
 
         def make_hook(layer_idx: int):
@@ -377,18 +376,18 @@ class _BaseActivationElementEstimator(_BaseEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
-        importance_by_key: Dict[str, _ActivationAccumulator] = {}
+        importance_by_key: dict[str, _ActivationAccumulator] = {}
         hooks = []
 
         for layer_idx, _ in enumerate(self.adapter.get_layers(self.model)):
-            importance_by_key["input_layernorm_{}".format(layer_idx)] = _ActivationAccumulator(
+            importance_by_key[f"input_layernorm_{layer_idx}"] = _ActivationAccumulator(
                 self.hidden_size,
                 agg,
                 self.device,
             )
-            importance_by_key["post_attention_layernorm_{}".format(layer_idx)] = _ActivationAccumulator(
+            importance_by_key[f"post_attention_layernorm_{layer_idx}"] = _ActivationAccumulator(
                 self.hidden_size,
                 agg,
                 self.device,
@@ -409,12 +408,12 @@ class _BaseActivationElementEstimator(_BaseEstimator):
         for layer_idx, layer in enumerate(self.adapter.get_layers(self.model)):
             hooks.append(
                 self.adapter.get_input_layernorm(layer).register_forward_hook(
-                    make_hook("input_layernorm_{}".format(layer_idx))
+                    make_hook(f"input_layernorm_{layer_idx}")
                 )
             )
             hooks.append(
                 self.adapter.get_post_attention_layernorm(layer).register_forward_hook(
-                    make_hook("post_attention_layernorm_{}".format(layer_idx))
+                    make_hook(f"post_attention_layernorm_{layer_idx}")
                 )
             )
         hooks.append(self.adapter.get_final_norm(self.model).register_forward_hook(make_hook("final_norm")))
@@ -474,7 +473,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
             ("down_proj", mlp.down_proj),
         ):
             if not hasattr(projection, "weight"):
-                raise ValueError("Missing MLP {} weight.".format(projection_name))
+                raise ValueError(f"Missing MLP {projection_name} weight.")
 
         attention = self.adapter.get_attention_projections(first_layer)
         for projection_name, projection in (
@@ -484,7 +483,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
             ("o_proj", attention.o_proj),
         ):
             if not hasattr(projection, "weight"):
-                raise ValueError("Missing attention {} weight.".format(projection_name))
+                raise ValueError(f"Missing attention {projection_name} weight.")
 
         final_norm = self.adapter.get_final_norm(self.model)
         if not hasattr(final_norm, "weight"):
@@ -496,7 +495,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
                 ("post_attention_layernorm", self.adapter.get_post_attention_layernorm(layer)),
             ):
                 if not hasattr(norm, "weight"):
-                    raise ValueError("Missing {} weight.".format(norm_name))
+                    raise ValueError(f"Missing {norm_name} weight.")
 
     @staticmethod
     def _calculate_norm(
@@ -510,7 +509,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
         if agg == "l2":
             return torch.norm(tensor, p=2, dim=dim)
         raise ValueError(
-            "Unknown aggregation (norm type): {}. Choose 'l1' or 'l2'.".format(agg)
+            f"Unknown aggregation (norm type): {agg}. Choose 'l1' or 'l2'."
         )
 
     @staticmethod
@@ -549,7 +548,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
         blocks = weight.detach().to(self.device).reshape(weight.shape[0], num_blocks, block_size)
         return self._calculate_norm(blocks.permute(1, 0, 2), agg, dim=(1, 2))
 
-    def estimate_embedding_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_embedding_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         self.model.eval()
         with torch.no_grad():
             importance = torch.zeros(self.hidden_size, device=self.device)
@@ -572,7 +571,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
                 weight = getattr(module, "weight", None)
                 if weight is None:
                     raise ValueError(
-                        "Module {} is missing a weight parameter.".format(type(module).__name__)
+                        f"Module {type(module).__name__} is missing a weight parameter."
                     )
                 importance.add_(self._scalar_slice_importance(weight.detach().to(self.device)))
 
@@ -604,7 +603,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
 
         return {"embedding_channels": importance.cpu()}
 
-    def estimate_mlp_neurons(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_mlp_neurons(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         self.model.eval()
         importance_by_layer = {}
         with torch.no_grad():
@@ -628,7 +627,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
                 importance_by_layer[layer_idx] = (gate_norm + up_norm + down_norm).cpu()
         return importance_by_layer
 
-    def estimate_attention_heads(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_attention_heads(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         self.model.eval()
         importance_by_layer = {}
         with torch.no_grad():
@@ -650,7 +649,7 @@ class _BaseWeightMagnitudeEstimator(_BaseEstimator):
 
         return importance_by_layer
 
-    def estimate_attention_groups(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_attention_groups(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         self.model.eval()
         importance_by_layer = {}
         with torch.no_grad():
@@ -699,9 +698,9 @@ class _BaseSimilarityLayerEstimator(_BaseEstimator):
     ):
         super().__init__(model=model, device=device, model_adapter=model_adapter)
         self.model = model.eval().to(device)
-        self._inputs: Dict[str, torch.Tensor] = {}
-        self._outputs: Dict[str, torch.Tensor] = {}
-        self._hooks: List[Any] = []
+        self._inputs: dict[str, torch.Tensor] = {}
+        self._outputs: dict[str, torch.Tensor] = {}
+        self._hooks: list[Any] = []
 
     def _capture_input(self, key: str):
         def hook(module: nn.Module, inputs: Any, output: Any) -> None:
@@ -723,22 +722,22 @@ class _BaseSimilarityLayerEstimator(_BaseEstimator):
         for layer_idx, layer in enumerate(self.adapter.get_layers(self.model)):
             self._hooks.append(
                 self.adapter.get_input_layernorm(layer).register_forward_hook(
-                    self._capture_input("attn_in_{}".format(layer_idx))
+                    self._capture_input(f"attn_in_{layer_idx}")
                 )
             )
             self._hooks.append(
                 self.adapter.get_attention_module(layer).register_forward_hook(
-                    self._capture_output("attn_out_{}".format(layer_idx))
+                    self._capture_output(f"attn_out_{layer_idx}")
                 )
             )
             self._hooks.append(
                 self.adapter.get_post_attention_layernorm(layer).register_forward_hook(
-                    self._capture_input("mlp_in_{}".format(layer_idx))
+                    self._capture_input(f"mlp_in_{layer_idx}")
                 )
             )
             self._hooks.append(
                 self.adapter.get_mlp_module(layer).register_forward_hook(
-                    self._capture_output("mlp_out_{}".format(layer_idx))
+                    self._capture_output(f"mlp_out_{layer_idx}")
                 )
             )
 
@@ -747,10 +746,10 @@ class _BaseSimilarityLayerEstimator(_BaseEstimator):
         self._hooks = []
 
     @torch.no_grad()
-    def estimate(self, dataloader: DataLoader) -> Dict[str, List[float]]:
+    def estimate(self, dataloader: DataLoader) -> dict[str, list[float]]:
         num_layers = _decoder_num_layers(self.adapter, self.model)
-        attention_scores: Dict[int, List[float]] = defaultdict(list)
-        mlp_scores: Dict[int, List[float]] = defaultdict(list)
+        attention_scores: dict[int, list[float]] = defaultdict(list)
+        mlp_scores: dict[int, list[float]] = defaultdict(list)
 
         self._register_hooks()
         try:
@@ -763,15 +762,15 @@ class _BaseSimilarityLayerEstimator(_BaseEstimator):
                 self.model(**_move_batch_to_device(batch, self.device))
 
                 for layer_idx in range(num_layers):
-                    attn_input = self._inputs.get("attn_in_{}".format(layer_idx))
-                    attn_output = self._outputs.get("attn_out_{}".format(layer_idx))
+                    attn_input = self._inputs.get(f"attn_in_{layer_idx}")
+                    attn_output = self._outputs.get(f"attn_out_{layer_idx}")
                     if attn_input is not None and attn_output is not None:
                         attention_scores[layer_idx].append(
                             calculate_importance(attn_input, attn_input + attn_output)
                         )
 
-                    mlp_input = self._inputs.get("mlp_in_{}".format(layer_idx))
-                    mlp_output = self._outputs.get("mlp_out_{}".format(layer_idx))
+                    mlp_input = self._inputs.get(f"mlp_in_{layer_idx}")
+                    mlp_output = self._outputs.get(f"mlp_out_{layer_idx}")
                     if mlp_input is not None and mlp_output is not None:
                         mlp_scores[layer_idx].append(
                             calculate_importance(mlp_input, mlp_input + mlp_output)
@@ -810,15 +809,12 @@ class _BaseSimilarityBlockEstimator(_BaseEstimator):
         num_layers = _decoder_num_layers(self.adapter, self.model)
         if block_size > num_layers:
             raise ValueError(
-                "block_size ({}) cannot be greater than num_layers ({})".format(
-                    block_size,
-                    num_layers,
-                )
+                f"block_size ({block_size}) cannot be greater than num_layers ({num_layers})"
             )
-        self._attn_inputs: Dict[int, torch.Tensor] = {}
-        self._mlp_inputs: Dict[int, torch.Tensor] = {}
-        self._mlp_outputs: Dict[int, torch.Tensor] = {}
-        self._hooks: List[Any] = []
+        self._attn_inputs: dict[int, torch.Tensor] = {}
+        self._mlp_inputs: dict[int, torch.Tensor] = {}
+        self._mlp_outputs: dict[int, torch.Tensor] = {}
+        self._hooks: list[Any] = []
 
     def _register_hooks(self) -> None:
         self._attn_inputs.clear()
@@ -857,7 +853,7 @@ class _BaseSimilarityBlockEstimator(_BaseEstimator):
         self._hooks = []
 
     @torch.no_grad()
-    def estimate(self, dataloader: DataLoader) -> List[float]:
+    def estimate(self, dataloader: DataLoader) -> list[float]:
         num_layers = _decoder_num_layers(self.adapter, self.model)
         max_start = num_layers - self.block_size + 1
         importance_sums = [0.0 for _ in range(max_start)]
@@ -865,7 +861,7 @@ class _BaseSimilarityBlockEstimator(_BaseEstimator):
 
         self._register_hooks()
         try:
-            for batch in tqdm(dataloader, desc="Estimating block size={}".format(self.block_size)):
+            for batch in tqdm(dataloader, desc=f"Estimating block size={self.block_size}"):
                 self._attn_inputs.clear()
                 self._mlp_inputs.clear()
                 self._mlp_outputs.clear()
@@ -926,10 +922,7 @@ class _BaseBlockPerplexityEstimator(_BaseEstimator):
         self.num_layers = _decoder_num_layers(self.adapter, self.model)
         if block_size > self.num_layers:
             raise ValueError(
-                "block_size ({}) cannot be greater than num_layers ({})".format(
-                    block_size,
-                    self.num_layers,
-                )
+                f"block_size ({block_size}) cannot be greater than num_layers ({self.num_layers})"
             )
 
     def _calculate_perplexity(
@@ -978,7 +971,7 @@ class _BaseBlockPerplexityEstimator(_BaseEstimator):
         dataloader: DataLoader,
         n_samples: int = 1024,
         importance_metric: str = "perplexity_increase",
-    ) -> List[float]:
+    ) -> list[float]:
         if self.tokenizer is None:
             raise ValueError("Tokenizer must be provided for perplexity-based estimation.")
 
@@ -995,7 +988,7 @@ class _BaseBlockPerplexityEstimator(_BaseEstimator):
 
         for start_idx in tqdm(
             range(max_start_idx),
-            desc="Estimating Block Importance (Size {}, PPL)".format(self.block_size),
+            desc=f"Estimating Block Importance (Size {self.block_size}, PPL)",
         ):
             layer_indices = range(start_idx, start_idx + self.block_size)
             original_layers = {}
@@ -1016,16 +1009,12 @@ class _BaseBlockPerplexityEstimator(_BaseEstimator):
                 else:
                     score = float("inf")
             else:
-                raise ValueError("Unknown importance_metric: {}".format(importance_metric))
+                raise ValueError(f"Unknown importance_metric: {importance_metric}")
 
             block_importances.append(score)
             tqdm.write(
-                "Block starting at {} (Size {}): PPL={:.2f}, Score={:.2f}".format(
-                    start_idx,
-                    self.block_size,
-                    current_perplexity,
-                    score,
-                )
+                f"Block starting at {start_idx} (Size {self.block_size}): "
+                f"PPL={current_perplexity:.2f}, Score={score:.2f}"
             )
 
         return block_importances
@@ -1067,14 +1056,14 @@ class _BaseLayerPerplexityEstimator(_BaseBlockPerplexityEstimator):
             if baseline_perplexity > 0 and not math.isinf(baseline_perplexity):
                 return current_perplexity / baseline_perplexity
             return float("inf")
-        raise ValueError("Unknown importance_metric: {}".format(importance_metric))
+        raise ValueError(f"Unknown importance_metric: {importance_metric}")
 
     def estimate(
         self,
         dataloader: DataLoader,
         n_samples: int = 1024,
         importance_metric: str = "perplexity_increase",
-    ) -> Dict[str, List[float]]:
+    ) -> dict[str, list[float]]:
         if self.tokenizer is None:
             raise ValueError("Tokenizer must be provided for perplexity-based estimation.")
 
@@ -1113,11 +1102,7 @@ class _BaseLayerPerplexityEstimator(_BaseBlockPerplexityEstimator):
             )
             attention_importances.append(attention_score)
             tqdm.write(
-                "Attention layer {}: PPL={:.2f}, Score={:.2f}".format(
-                    layer_idx,
-                    current_attention_perplexity,
-                    attention_score,
-                )
+                f"Attention layer {layer_idx}: PPL={current_attention_perplexity:.2f}, Score={attention_score:.2f}"
             )
 
             original_mlp = self.adapter.get_mlp_module(layer)
@@ -1141,11 +1126,7 @@ class _BaseLayerPerplexityEstimator(_BaseBlockPerplexityEstimator):
             )
             mlp_importances.append(mlp_score)
             tqdm.write(
-                "MLP layer {}: PPL={:.2f}, Score={:.2f}".format(
-                    layer_idx,
-                    current_mlp_perplexity,
-                    mlp_score,
-                )
+                f"MLP layer {layer_idx}: PPL={current_mlp_perplexity:.2f}, Score={mlp_score:.2f}"
             )
 
         return {

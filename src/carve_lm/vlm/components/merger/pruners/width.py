@@ -89,7 +89,7 @@ class WidthPruner:
                 )
             groups.append(
                 PruningGroup(
-                    group_id="merger.intermediate.{}".format(channel_idx),
+                    group_id=f"merger.intermediate.{channel_idx}",
                     family="intermediate",
                     layer_idx=None,
                     local_idx=channel_idx,
@@ -140,9 +140,7 @@ class WidthPruner:
         estimate_intermediate = getattr(estimator, "estimate_intermediate_channels", None)
         if estimate_intermediate is None:
             raise TypeError(
-                "Estimator '{}' does not expose estimate_intermediate_channels().".format(
-                    self.config.estimator.name
-                )
+                f"Estimator '{self.config.estimator.name}' does not expose estimate_intermediate_channels()."
             )
         if dataloader is None:
             scores = estimate_intermediate(**self.config.estimator.kwargs)

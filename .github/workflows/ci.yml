@@ -4,6 +4,7 @@ on:
   push:
     branches: ["master"]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   test:
@@ -53,3 +54,29 @@ jobs:
 
       - name: Pytest
         run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run --no-sync pytest
+
+  slow:
+    # Quality checks on a real ~270 MB checkpoint; run from the Actions tab.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: Install dependencies
+        run: uv sync --locked --extra dev --extra train
+
+      - name: Cache Hugging Face checkpoints
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: hf-${{ hashFiles('tests/slow/**') }}
+
+      - name: Pytest (slow)
+        run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 uv run pytest -m slow

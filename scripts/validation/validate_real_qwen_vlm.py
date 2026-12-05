@@ -112,9 +112,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.yes and os.environ.get(RUN_ENV_VAR) != "1":
         print(
             "Refusing to run real-model validation without explicit confirmation.\n"
-            "Re-run with --yes or set {}=1. This script downloads large models and may require a GPU.".format(
-                RUN_ENV_VAR
-            ),
+            f"Re-run with --yes or set {RUN_ENV_VAR}=1. This script downloads large models and may require a GPU.",
             file=sys.stderr,
         )
         return 2
@@ -130,7 +128,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             if component_dir.exists():
                 shutil.rmtree(component_dir)
             component_dir.mkdir(parents=True, exist_ok=True)
-            print("[{}:{}] loading {}".format(family, component, model_id), flush=True)
+            print(f"[{family}:{component}] loading {model_id}", flush=True)
             _run_component_validation(
                 torch=torch,
                 spec=spec,
@@ -212,7 +210,7 @@ def _run_component_validation(
             expected_adapter=spec.adapter_name,
             expected_pruner=canonical_pruner,
         )
-        print("[{}:{}] ok".format(spec.family, component), flush=True)
+        print(f"[{spec.family}:{component}] ok", flush=True)
     finally:
         del model
         del processor
@@ -353,13 +351,7 @@ def _from_pretrained(model_cls, model_id: str, *, dtype, device_map: str | None,
         kwargs["device_map"] = device_map
     if dtype is not None:
         kwargs["dtype"] = dtype
-    try:
-        return model_cls.from_pretrained(model_id, **kwargs)
-    except TypeError:
-        if "dtype" in kwargs:
-            kwargs["torch_dtype"] = kwargs.pop("dtype")
-            return model_cls.from_pretrained(model_id, **kwargs)
-        raise
+    return model_cls.from_pretrained(model_id, **kwargs)
 
 
 def _ensure_real_validation_dependencies() -> None:
@@ -432,9 +424,9 @@ def _assert_forward_runs(torch, model, inputs: Mapping[str, Any], *, label: str)
     if logits is None and isinstance(outputs, Mapping):
         logits = outputs.get("logits")
     if logits is None:
-        raise AssertionError("{} forward did not return logits.".format(label))
+        raise AssertionError(f"{label} forward did not return logits.")
     if logits.ndim < 2 or logits.numel() == 0:
-        raise AssertionError("{} forward returned invalid logits shape {}.".format(label, tuple(logits.shape)))
+        raise AssertionError(f"{label} forward returned invalid logits shape {tuple(logits.shape)}.")
 
 
 def _model_input_device(model, fallback: str):

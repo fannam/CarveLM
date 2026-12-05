@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "carve-lm"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Tri-level structured pruning library for LLM and VLM transformer models."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -26,6 +26,7 @@ classifiers = [
 dependencies = [
   "torch>=2.6.0",
   "transformers>=5.0.0",
+  "safetensors>=0.4.3",
   "tqdm>=4.65.0",
 ]
 
@@ -57,9 +58,15 @@ package-dir = { "" = "src" }
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.setuptools.dynamic]
+version = { attr = "carve_lm.__version__" }
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-addopts = "-q"
+addopts = "-q -m 'not slow'"
+markers = [
+  "slow: downloads a real checkpoint; run with `pytest -m slow`",
+]
 
 [tool.ruff]
 target-version = "py310"
@@ -68,7 +75,7 @@ line-length = 120
 extend-exclude = ["Notebook", "notebooks"]
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["carve_lm"]

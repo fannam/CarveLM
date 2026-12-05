@@ -172,7 +172,7 @@ class WidthPruner:
             if target_hidden_size is None:
                 raise TypeError("target_hidden_size or keep_channel_indices must be provided.")
             if target_hidden_size <= 0 or target_hidden_size >= old_hidden_size:
-                raise ValueError("target_hidden_size must be in [1, {}).".format(old_hidden_size))
+                raise ValueError(f"target_hidden_size must be in [1, {old_hidden_size}).")
             if target_hidden_size % num_heads != 0:
                 raise ValueError("target_hidden_size must preserve whole per-head channel bundles.")
             bundle_scores = self._bundle_scores(hidden_importance, old_head_dim, num_heads)
@@ -329,17 +329,13 @@ class WidthPruner:
     ) -> None:
         missing_blocks = [block_idx for block_idx in range(num_blocks) if block_idx not in scores]
         if missing_blocks:
-            raise ValueError("{} is missing scores for blocks {}.".format(score_name, missing_blocks))
+            raise ValueError(f"{score_name} is missing scores for blocks {missing_blocks}.")
         for block_idx in range(num_blocks):
             tensor = scores[block_idx] if torch.is_tensor(scores[block_idx]) else torch.as_tensor(scores[block_idx])
             if tensor.ndim != 1 or tensor.numel() != expected_numel:
                 raise ValueError(
-                    "{}[{}] must contain {} 1D scores, received shape {}.".format(
-                        score_name,
-                        block_idx,
-                        expected_numel,
-                        tuple(tensor.shape),
-                    )
+                    f"{score_name}[{block_idx}] must contain {expected_numel} 1D "
+                    f"scores, received shape {tuple(tensor.shape)}."
                 )
 
     def _bundle_scores(self, hidden_importance, old_head_dim: int, num_heads: int) -> torch.Tensor:
@@ -361,10 +357,8 @@ class WidthPruner:
         expected_hidden = old_head_dim * num_heads
         if global_scores.ndim != 1 or global_scores.numel() != expected_hidden:
             raise ValueError(
-                "hidden_importance must resolve to {} 1D scores, received shape {}.".format(
-                    expected_hidden,
-                    tuple(global_scores.shape),
-                )
+                f"hidden_importance must resolve to {expected_hidden} 1D scores, "
+                f"received shape {tuple(global_scores.shape)}."
             )
 
         return torch.stack(
@@ -384,8 +378,8 @@ class WidthPruner:
     def _append_history(model, strategy: str, **metadata) -> None:
         history = list(getattr(model.config, "pruning_history", []))
         history.append({"strategy": strategy, **metadata})
-        setattr(model.config, "pruning_history", history)
-        setattr(model.config, "last_pruning_strategy", strategy)
+        model.config.pruning_history = history
+        model.config.last_pruning_strategy = strategy
 
 
 @PRUNER_REGISTRY.register("width.channel")
@@ -510,7 +504,7 @@ class WidthChannelPruner(WidthPruner):
                             param_name="weight",
                             axis=1,
                             indices=tuple(residual_indices),
-                            role="{}_in".format(projection_name),
+                            role=f"{projection_name}_in",
                         )
                     )
                 dependent_slices.append(
@@ -519,13 +513,13 @@ class WidthChannelPruner(WidthPruner):
                         param_name="weight",
                         axis=0,
                         indices=tuple(residual_indices),
-                        role="{}_out".format(output_name),
+                        role=f"{output_name}_out",
                     )
                 )
 
             groups.append(
                 PruningGroup(
-                    group_id="vision.channel.bundle{}".format(channel_idx),
+                    group_id=f"vision.channel.bundle{channel_idx}",
                     family="channel",
                     layer_idx=None,
                     local_idx=channel_idx,
@@ -572,9 +566,7 @@ class WidthChannelPruner(WidthPruner):
         estimate_hidden_channels = getattr(estimator, "estimate_hidden_channels", None)
         if estimate_hidden_channels is None:
             raise TypeError(
-                "Estimator '{}' does not expose estimate_hidden_channels().".format(
-                    self.config.estimator.name
-                )
+                f"Estimator '{self.config.estimator.name}' does not expose estimate_hidden_channels()."
             )
 
         if dataloader is None:
@@ -607,10 +599,7 @@ class WidthChannelPruner(WidthPruner):
         round_to = self.config.round_to or context.num_attention_heads
         if round_to % group_width != 0:
             raise ValueError(
-                "round_to={} must be a multiple of the channel bundle width {}.".format(
-                    round_to,
-                    group_width,
-                )
+                f"round_to={round_to} must be a multiple of the channel bundle width {group_width}."
             )
         raw_keep_hidden -= raw_keep_hidden % round_to
         if raw_keep_hidden <= 0:

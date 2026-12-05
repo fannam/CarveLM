@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 This release fixes several correctness bugs and removes the compatibility
 layers that accumulated during 0.1.x. It contains breaking changes; the
@@ -37,6 +37,8 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
 - `set_dequantized_cache(model)` / `QuantizedLinear.cache_dequantized` keep a
   dequantized weight for repeated simulated inference.
 - `get_quantization_summary` reports each layer's kernel.
+- `tests/slow/` checks pruning quality on a real checkpoint (`pytest -m slow`,
+  or the manually triggered `slow` CI job).
 
 ### Security
 
@@ -62,6 +64,12 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
   `group_importance`; the per-head form was deprecated in 0.1.
 - `VLMMeasurer` loads any VLM via `AutoModelForImageTextToText`.
 - Library messages go through `logging` instead of `print`.
+- `scripts/recovery/finetune_llama.py` and `finetune_qwen.py` are now
+  `finetune.py --preset {llama,qwen}`. Padding no longer contributes to the
+  loss, W&B is used only when `WANDB_API_KEY` is set, and a stray `[PAD]` token
+  is no longer added without resizing the embeddings.
+- The package version is single-sourced from `carve_lm.__version__`;
+  `safetensors` is a declared dependency.
 
 ### Removed
 

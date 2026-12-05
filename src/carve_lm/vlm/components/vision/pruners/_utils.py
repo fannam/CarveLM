@@ -19,7 +19,7 @@ def sorted_topk_indices(scores, k: int, *, device: str | torch.device = "cpu") -
     if tensor.ndim != 1:
         raise ValueError("scores must be a 1D tensor.")
     if not 0 < k <= tensor.numel():
-        raise ValueError("k must be in [1, {}], got {}.".format(tensor.numel(), k))
+        raise ValueError(f"k must be in [1, {tensor.numel()}], got {k}.")
     return torch.sort(torch.topk(tensor.to(device), k=k, largest=True).indices).values.cpu().tolist()
 
 
@@ -51,9 +51,9 @@ def slice_linear(
 
 def slice_norm(norm: nn.Module, keep_indices: list[int]) -> nn.Module:
     new_norm = copy.deepcopy(norm)
-    if hasattr(new_norm, "weight") and getattr(new_norm, "weight") is not None:
+    if hasattr(new_norm, "weight") and new_norm.weight is not None:
         new_norm.weight = nn.Parameter(norm.weight.data[keep_indices].clone())
-    if hasattr(new_norm, "bias") and getattr(new_norm, "bias") is not None:
+    if hasattr(new_norm, "bias") and new_norm.bias is not None:
         new_norm.bias = nn.Parameter(norm.bias.data[keep_indices].clone())
     if hasattr(new_norm, "normalized_shape"):
         new_norm.normalized_shape = (len(keep_indices),)
@@ -71,17 +71,15 @@ def slice_projection_output(module: nn.Module, keep_indices: list[int]) -> nn.Mo
             new_module.bias = nn.Parameter(module.bias.data[keep_indices].clone())
         return new_module
     raise TypeError(
-        "Unsupported patch projection type {} for output-channel slicing.".format(
-            type(module).__name__
-        )
+        f"Unsupported patch projection type {type(module).__name__} for output-channel slicing."
     )
 
 
 def append_pruning_history(model, plan) -> None:
     history = list(getattr(model.config, "pruning_history", []))
     history.append(plan.to_dict())
-    setattr(model.config, "pruning_history", history)
-    setattr(model.config, "last_pruning_mode", plan.mode)
+    model.config.pruning_history = history
+    model.config.last_pruning_mode = plan.mode
 
 
 

@@ -23,14 +23,17 @@ class Qwen3VLModelAdapter(DecoderModelAdapter):
                 return False
             first_layer = layers[0]
             attention = first_layer.self_attn
-            getattr(attention, "q_norm")
-            getattr(attention, "k_norm")
-            getattr(first_layer, "mlp")
-            getattr(first_layer, "input_layernorm")
-            getattr(first_layer, "post_attention_layernorm")
-            getattr(language_model, "embed_tokens")
-            getattr(language_model, "norm")
-            getattr(model.model, "visual")
+            # Each access raises AttributeError when the layout does not match.
+            _probe = (
+                attention.q_norm,
+                attention.k_norm,
+                first_layer.mlp,
+                first_layer.input_layernorm,
+                first_layer.post_attention_layernorm,
+                language_model.embed_tokens,
+                language_model.norm,
+                model.model.visual,
+            )
         except (AttributeError, IndexError, TypeError):
             return False
         return True

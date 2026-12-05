@@ -40,7 +40,7 @@ class Qwen3VLMergerAdapter(BaseMergerAdapter):
         if projection_name == "fc2":
             merger.linear_fc2 = projection
             return
-        raise KeyError("Unknown merger projection '{}'.".format(projection_name))
+        raise KeyError(f"Unknown merger projection '{projection_name}'.")
 
     def input_hidden_size(self, model: nn.Module, merger: nn.Module | None = None) -> int:
         vision_config = getattr(getattr(model, "config", None), "vision_config", None)

@@ -75,7 +75,7 @@ class TaylorGroupEstimator:
             for slice_spec in group.dependent_slices:
                 module = module_cache[slice_spec.module_path]
                 parameter = getattr(module, slice_spec.param_name)
-                parameter_name = "{}.{}".format(slice_spec.module_path, slice_spec.param_name)
+                parameter_name = f"{slice_spec.module_path}.{slice_spec.param_name}"
                 first_order = grad_sums.get(parameter_name)
                 second_order = grad_square_sums.get(parameter_name)
                 if first_order is None:

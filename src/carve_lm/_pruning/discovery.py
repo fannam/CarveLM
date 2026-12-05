@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from ._protocol import ModelAdapter as BaseModelAdapter
 from .types import DiscoveryContext, LayerMetadata, PruningGroup, SliceSpec
@@ -42,7 +42,7 @@ def discover_blockwise(model, adapter: BaseModelAdapter, example_batch=None) -> 
             )
             groups.append(
                 PruningGroup(
-                    group_id="attention.layer{}.group{}".format(metadata.layer_idx, group_idx),
+                    group_id=f"attention.layer{metadata.layer_idx}.group{group_idx}",
                     family="attention",
                     layer_idx=metadata.layer_idx,
                     local_idx=group_idx,
@@ -89,7 +89,7 @@ def discover_blockwise(model, adapter: BaseModelAdapter, example_batch=None) -> 
         for neuron_idx in range(metadata.intermediate_size):
             groups.append(
                 PruningGroup(
-                    group_id="mlp.layer{}.neuron{}".format(metadata.layer_idx, neuron_idx),
+                    group_id=f"mlp.layer{metadata.layer_idx}.neuron{neuron_idx}",
                     family="mlp",
                     layer_idx=metadata.layer_idx,
                     local_idx=neuron_idx,
@@ -317,7 +317,7 @@ def discover_channelwise(model, adapter: BaseModelAdapter, example_batch=None) -
 
         groups.append(
             PruningGroup(
-                group_id="channel.bundle{}".format(channel_idx),
+                group_id=f"channel.bundle{channel_idx}",
                 family="channel",
                 layer_idx=None,
                 local_idx=channel_idx,
@@ -463,7 +463,7 @@ def _discover_hidden_stream_channelwise(
 
         groups.append(
             PruningGroup(
-                group_id="channel.hidden{}".format(channel_idx),
+                group_id=f"channel.hidden{channel_idx}",
                 family="channel",
                 layer_idx=None,
                 local_idx=channel_idx,
