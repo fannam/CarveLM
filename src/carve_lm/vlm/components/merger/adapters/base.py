@@ -27,7 +27,7 @@ class BaseMergerAdapter:
             merger = self.get_merger(model)
             self.get_ln_q(merger)
             self.get_projections(merger)
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             return False
         return True
 

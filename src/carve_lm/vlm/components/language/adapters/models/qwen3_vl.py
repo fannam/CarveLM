@@ -1,27 +1,20 @@
 from __future__ import annotations
 
 import torch.nn as nn
+from transformers import Qwen3VLForConditionalGeneration
 
 from ..decoder import DecoderModelAdapter
-
-try:
-    from transformers import Qwen3VLForConditionalGeneration
-except ImportError:
-    Qwen3VLForConditionalGeneration = None
 
 
 class Qwen3VLModelAdapter(DecoderModelAdapter):
     def __init__(self):
         super().__init__(
             name="qwen3_vl",
-            model_cls=Qwen3VLForConditionalGeneration or nn.Module,
+            model_cls=Qwen3VLForConditionalGeneration,
         )
 
     def matches(self, model: nn.Module) -> bool:
-        if Qwen3VLForConditionalGeneration is not None and isinstance(
-            model,
-            Qwen3VLForConditionalGeneration,
-        ):
+        if isinstance(model, Qwen3VLForConditionalGeneration):
             return True
         try:
             language_model = model.model.language_model
@@ -38,7 +31,7 @@ class Qwen3VLModelAdapter(DecoderModelAdapter):
             getattr(language_model, "embed_tokens")
             getattr(language_model, "norm")
             getattr(model.model, "visual")
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             return False
         return True
 

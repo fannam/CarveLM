@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import torch.nn as nn
+from transformers import Qwen3VLForConditionalGeneration
 
 from ..base import BaseMergerAdapter, MergerProjectionBundle
-
-try:
-    from transformers import Qwen3VLForConditionalGeneration
-except ImportError:
-    Qwen3VLForConditionalGeneration = None
 
 
 class Qwen3VLMergerAdapter(BaseMergerAdapter):

@@ -6,6 +6,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 import torch
+from transformers import AutoModelForImageTextToText, AutoProcessor
 
 logger = logging.getLogger(__name__)
 
@@ -38,22 +39,10 @@ class VLMMeasurer:
         if model is None:
             if model_name_or_path is None:
                 raise ValueError("`model_name_or_path` is required when `model` is not provided.")
-            try:
-                from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
-            except ImportError as exc:
-                raise ModuleNotFoundError(
-                    "VLMMeasurer requires a Transformers build with AutoProcessor and "
-                    "Qwen2_5_VLForConditionalGeneration support."
-                ) from exc
-
-            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(model_name_or_path)
+            model = AutoModelForImageTextToText.from_pretrained(model_name_or_path)
             if processor is None:
                 processor = AutoProcessor.from_pretrained(model_name_or_path)
         elif processor is None and model_name_or_path is not None:
-            try:
-                from transformers import AutoProcessor
-            except ImportError as exc:
-                raise ModuleNotFoundError("Loading a processor requires `transformers`.") from exc
             processor = AutoProcessor.from_pretrained(model_name_or_path)
 
         self.model = model.to(self.device)

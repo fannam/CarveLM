@@ -272,7 +272,8 @@ class WidthPruner:
     ) -> None:
         try:
             merger_adapter = resolve_merger_adapter(model, self.adapter.name)
-        except Exception:
+        except (KeyError, TypeError):
+            # No merger adapter for this family: nothing downstream of the vision blocks to slice.
             return
 
         for merger in merger_adapter.get_mergers(model):

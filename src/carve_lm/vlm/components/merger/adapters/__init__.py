@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import importlib
 from typing import Any
 
 from .base import BaseMergerAdapter, MergerProjectionBundle
+from .models import Qwen2_5_VLMergerAdapter, Qwen3VLMergerAdapter
 
 __all__ = [
     "BaseMergerAdapter",
@@ -11,6 +11,8 @@ __all__ = [
     "get_model_adapter",
     "register_model_adapter",
     "registered_model_adapters",
+    "Qwen2_5_VLMergerAdapter",
+    "Qwen3VLMergerAdapter",
     "resolve_model_adapter",
 ]
 
@@ -60,22 +62,5 @@ def resolve_model_adapter(model, adapter=None):
     return resolved
 
 
-try:
-    Qwen3VLMergerAdapter = getattr(
-        importlib.import_module(".models.qwen3_vl", __name__),
-        "Qwen3VLMergerAdapter",
-    )
-    register_model_adapter(Qwen3VLMergerAdapter())
-    __all__.append("Qwen3VLMergerAdapter")
-except (ImportError, AttributeError, KeyError):
-    Qwen3VLMergerAdapter = None
-
-try:
-    Qwen2_5_VLMergerAdapter = getattr(
-        importlib.import_module(".models.qwen2_5_vl", __name__),
-        "Qwen2_5_VLMergerAdapter",
-    )
-    register_model_adapter(Qwen2_5_VLMergerAdapter())
-    __all__.append("Qwen2_5_VLMergerAdapter")
-except (ImportError, AttributeError, KeyError):
-    Qwen2_5_VLMergerAdapter = None
+register_model_adapter(Qwen3VLMergerAdapter())
+register_model_adapter(Qwen2_5_VLMergerAdapter())

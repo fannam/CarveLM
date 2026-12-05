@@ -63,7 +63,7 @@ class BaseVisionAdapter:
             self.get_attention_projections(block)
             self.get_mlp_projections(block)
             getattr(visual, "merger", None)
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             return False
         return True
 

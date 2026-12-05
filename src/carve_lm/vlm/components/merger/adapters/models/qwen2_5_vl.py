@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from ..base import BaseMergerAdapter
+from transformers import Qwen2_5_VLForConditionalGeneration
 
-try:
-    from transformers import Qwen2_5_VLForConditionalGeneration
-except ImportError:
-    Qwen2_5_VLForConditionalGeneration = None
+from ..base import BaseMergerAdapter
 
 
 class Qwen2_5_VLMergerAdapter(BaseMergerAdapter):

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import importlib
 from typing import Any
 
 from .base import BaseVisionAdapter, VisionAttentionProjectionBundle, VisionMLPProjectionBundle
+from .models import Qwen2_5_VLVisionAdapter, Qwen3VLVisionAdapter
 
 __all__ = [
     "BaseVisionAdapter",
@@ -12,6 +12,8 @@ __all__ = [
     "get_model_adapter",
     "register_model_adapter",
     "registered_model_adapters",
+    "Qwen2_5_VLVisionAdapter",
+    "Qwen3VLVisionAdapter",
     "resolve_model_adapter",
 ]
 
@@ -61,22 +63,5 @@ def resolve_model_adapter(model, adapter=None):
     return resolved
 
 
-try:
-    Qwen3VLVisionAdapter = getattr(
-        importlib.import_module(".models.qwen3_vl", __name__),
-        "Qwen3VLVisionAdapter",
-    )
-    register_model_adapter(Qwen3VLVisionAdapter())
-    __all__.append("Qwen3VLVisionAdapter")
-except (ImportError, AttributeError, KeyError):
-    Qwen3VLVisionAdapter = None
-
-try:
-    Qwen2_5_VLVisionAdapter = getattr(
-        importlib.import_module(".models.qwen2_5_vl", __name__),
-        "Qwen2_5_VLVisionAdapter",
-    )
-    register_model_adapter(Qwen2_5_VLVisionAdapter())
-    __all__.append("Qwen2_5_VLVisionAdapter")
-except (ImportError, AttributeError, KeyError):
-    Qwen2_5_VLVisionAdapter = None
+register_model_adapter(Qwen3VLVisionAdapter())
+register_model_adapter(Qwen2_5_VLVisionAdapter())

@@ -1,13 +1,9 @@
 from __future__ import annotations
 
 import torch.nn as nn
+from transformers import Qwen2_5_VLForConditionalGeneration
 
 from ..decoder import DecoderModelAdapter
-
-try:
-    from transformers import Qwen2_5_VLForConditionalGeneration
-except ImportError:
-    Qwen2_5_VLForConditionalGeneration = None
 
 
 def _patch_decoder_config(config, attr: str, value: int) -> None:
@@ -21,14 +17,11 @@ class Qwen2_5_VLModelAdapter(DecoderModelAdapter):
     def __init__(self):
         super().__init__(
             name="qwen2_5_vl",
-            model_cls=Qwen2_5_VLForConditionalGeneration or nn.Module,
+            model_cls=Qwen2_5_VLForConditionalGeneration,
         )
 
     def matches(self, model: nn.Module) -> bool:
-        if Qwen2_5_VLForConditionalGeneration is not None and isinstance(
-            model,
-            Qwen2_5_VLForConditionalGeneration,
-        ):
+        if isinstance(model, Qwen2_5_VLForConditionalGeneration):
             return True
         try:
             language_model = model.model.language_model
@@ -44,7 +37,7 @@ class Qwen2_5_VLModelAdapter(DecoderModelAdapter):
             getattr(first_layer, "post_attention_layernorm")
             getattr(language_model, "embed_tokens")
             getattr(language_model, "norm")
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             return False
         return True
 

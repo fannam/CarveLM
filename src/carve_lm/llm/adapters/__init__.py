@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import importlib
-
 from .base import (
     AttentionHandles,
     AttentionProjectionBundle,
@@ -13,19 +11,13 @@ from .base import (
     object_path,
 )
 from .decoder import DecoderModelAdapter, GenericDecoderModelAdapter
-from .models import LlamaModelAdapter, MistralModelAdapter, Qwen2ModelAdapter
+from .models import LlamaModelAdapter, MistralModelAdapter, Qwen2ModelAdapter, Qwen3ModelAdapter
 from .registry import (
     get_model_adapter,
     register_model_adapter,
     registered_model_adapters,
     resolve_model_adapter,
 )
-
-Qwen3ModelAdapter = None
-try:
-    Qwen3ModelAdapter = getattr(importlib.import_module(".models.qwen3", __name__), "Qwen3ModelAdapter")
-except (ImportError, AttributeError):
-    pass
 
 __all__ = [
     "AttentionHandles",
@@ -39,6 +31,7 @@ __all__ = [
     "MLPProjectionBundle",
     "MistralModelAdapter",
     "Qwen2ModelAdapter",
+    "Qwen3ModelAdapter",
     "get_model_adapter",
     "import_object",
     "object_path",
@@ -46,6 +39,3 @@ __all__ = [
     "registered_model_adapters",
     "resolve_model_adapter",
 ]
-
-if Qwen3ModelAdapter is not None:
-    __all__.append("Qwen3ModelAdapter")

@@ -1,20 +1,11 @@
 from __future__ import annotations
 
-import importlib
-
 from transformers import PreTrainedModel
 
 from .base import BaseModelAdapter
+from .models import Qwen2_5_VLModelAdapter, Qwen3VLModelAdapter
 
 _MODEL_ADAPTERS: list[BaseModelAdapter] = []
-
-
-def _load_optional_adapter(module_name: str, class_name: str):
-    try:
-        module = importlib.import_module(".{}".format(module_name), __package__)
-    except ImportError:
-        return None
-    return getattr(module, class_name, None)
 
 
 def register_model_adapter(adapter: BaseModelAdapter) -> BaseModelAdapter:
@@ -57,10 +48,5 @@ def resolve_model_adapter(
     return resolved
 
 
-for module_name, class_name in (
-    ("models.qwen3_vl", "Qwen3VLModelAdapter"),
-    ("models.qwen2_5_vl", "Qwen2_5_VLModelAdapter"),
-):
-    adapter_cls = _load_optional_adapter(module_name, class_name)
-    if adapter_cls is not None:
-        register_model_adapter(adapter_cls())
+for adapter_cls in (Qwen3VLModelAdapter, Qwen2_5_VLModelAdapter):
+    register_model_adapter(adapter_cls())

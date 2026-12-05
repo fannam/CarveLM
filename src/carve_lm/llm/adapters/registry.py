@@ -1,23 +1,13 @@
 from __future__ import annotations
 
-import importlib
-
 from transformers import PreTrainedModel
 
 from .base import BaseModelAdapter
 from .decoder import GenericDecoderModelAdapter
-from .models import LlamaModelAdapter, MistralModelAdapter, Qwen2ModelAdapter
+from .models import LlamaModelAdapter, MistralModelAdapter, Qwen2ModelAdapter, Qwen3ModelAdapter
 
 _MODEL_ADAPTERS: list[BaseModelAdapter] = []
 _FALLBACK_MODEL_ADAPTER = GenericDecoderModelAdapter()
-
-
-def _load_optional_adapter(module_name: str, class_name: str):
-    try:
-        module = importlib.import_module(".{}".format(module_name), __package__)
-    except ImportError:
-        return None
-    return getattr(module, class_name, None)
 
 
 def register_model_adapter(adapter: BaseModelAdapter) -> BaseModelAdapter:
@@ -64,11 +54,5 @@ def resolve_model_adapter(
     return resolved
 
 
-for adapter_cls in (
-    LlamaModelAdapter,
-    Qwen2ModelAdapter,
-    _load_optional_adapter("models.qwen3", "Qwen3ModelAdapter"),
-    MistralModelAdapter,
-):
-    if adapter_cls is not None:
-        register_model_adapter(adapter_cls())
+for adapter_cls in (LlamaModelAdapter, Qwen2ModelAdapter, Qwen3ModelAdapter, MistralModelAdapter):
+    register_model_adapter(adapter_cls())

@@ -119,7 +119,7 @@ class GenericDecoderModelAdapter(DecoderModelAdapter):
             getattr(first_layer, "post_attention_layernorm")
             getattr(model.model, "embed_tokens")
             getattr(model.model, "norm")
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             return False
         return True
 
