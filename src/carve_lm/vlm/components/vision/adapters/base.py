@@ -95,6 +95,42 @@ class BaseVisionAdapter:
             raise AttributeError("Visual model does not expose patch_embed.")
         patch_embed.proj = projection
 
+    def get_position_embedding(self, model: nn.Module) -> nn.Embedding | None:
+        """Learned absolute position embedding over the hidden width (Qwen3-VL), if any."""
+        return getattr(self.get_visual_model(model), "pos_embed", None)
+
+    def patch_patch_embed_width(self, model: nn.Module, hidden_size: int) -> None:
+        """HF patch embeddings reshape with ``view(-1, embed_dim)``; keep it in sync."""
+        patch_embed = getattr(self.get_visual_model(model), "patch_embed", None)
+        if patch_embed is not None and hasattr(patch_embed, "embed_dim"):
+            patch_embed.embed_dim = int(hidden_size)
+
+    def get_rotary_embedding(self, model: nn.Module) -> nn.Module | None:
+        """The vision rotary embedding (a module with an ``inv_freq`` buffer), if any."""
+        rotary = getattr(self.get_visual_model(model), "rotary_pos_emb", None)
+        return rotary if rotary is not None and hasattr(rotary, "inv_freq") else None
+
+    def rotary_channel_groups(self, model: nn.Module, head_dim: int) -> list[tuple[int, ...]] | None:
+        """Channels of one head that share a rotary frequency, by frequency index.
+
+        Pruning must keep or drop each group whole, or the remaining channels
+        rotate with the wrong angle. Qwen vision towers apply 2D RoPE: the first
+        half of a head is split into row and column frequencies (``head_dim / 4``
+        each, same frequency table), and ``rotate_half`` pairs channel ``c`` with
+        ``c + head_dim / 2``. So frequency ``f`` owns channels
+        ``(f, f + q, f + 2q, f + 3q)`` with ``q = head_dim / 4``. Returns ``None``
+        when the tower has no rotary embedding (every channel is independent).
+        """
+        rotary = self.get_rotary_embedding(model)
+        if rotary is None:
+            return None
+        quarter = head_dim // 4
+        if head_dim % 4 or rotary.inv_freq.numel() != quarter:
+            raise ValueError(
+                f"Unsupported vision rotary layout: head_dim={head_dim}, {rotary.inv_freq.numel()} frequencies."
+            )
+        return [tuple(f + k * quarter for k in range(4)) for f in range(quarter)]
+
     def get_norm1(self, block: nn.Module) -> nn.Module:
         return block.norm1
 

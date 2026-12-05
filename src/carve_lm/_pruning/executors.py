@@ -123,7 +123,7 @@ def select_channelwise_plan(
     scores: dict[str, float],
     config: WidthChannelConfig,
 ) -> PruningPlan:
-    """Keep the highest-scoring channel bundles; the kept hidden size is rounded
+    """Keep the highest-scoring hidden channels; the kept hidden size is rounded
     down to a multiple of ``config.round_to`` (default: the number of attention heads)."""
     if any(group.family != "channel" for group in context.groups):
         raise ValueError("Channel-wise selection requires a channel discovery context.")
@@ -133,7 +133,7 @@ def select_channelwise_plan(
     round_to = config.round_to or context.num_attention_heads
     if round_to % group_width != 0:
         raise ValueError(
-            f"round_to={round_to} must be a multiple of the channel bundle width {group_width}."
+            f"round_to={round_to} must be a multiple of the channel group width {group_width}."
         )
 
     raw_keep_hidden -= raw_keep_hidden % round_to
@@ -157,7 +157,7 @@ def channelwise_plan_from_selected(
     scores: dict[str, float],
     metadata: dict | None = None,
 ) -> PruningPlan:
-    """Plan that keeps exactly the channel bundles ``selected_ids``."""
+    """Plan that keeps exactly the hidden channels ``selected_ids``."""
     if any(group.family != "channel" for group in context.groups):
         raise ValueError("Channel-wise selection requires a channel discovery context.")
     selected_set = set(selected_ids)
@@ -165,7 +165,7 @@ def channelwise_plan_from_selected(
         (group for group in context.groups if group.group_id in selected_set), key=lambda group: group.local_idx
     )
     if not selected_groups:
-        raise ValueError("Channel-wise pruning must keep at least one channel bundle.")
+        raise ValueError("Channel-wise pruning must keep at least one hidden channel.")
     return PruningPlan(
         mode="channel",
         selected_group_ids=tuple(group.group_id for group in selected_groups),
@@ -179,9 +179,6 @@ def channelwise_plan_from_selected(
             "selected_channel_indices": [group.local_idx for group in selected_groups],
             "selected_residual_indices": sorted(
                 {index for group in selected_groups for index in group.metadata["residual_indices"]}
-            ),
-            "selected_kv_indices": sorted(
-                {index for group in selected_groups for index in group.metadata["kv_indices"]}
             ),
         },
     )
@@ -341,139 +338,23 @@ def apply_channelwise_plan(
     plan: PruningPlan,
     config: WidthChannelConfig,
 ):
-    if adapter.uses_hidden_stream_channel_pruning(model):
-        return _apply_hidden_stream_channelwise_plan(model, adapter, context, plan, config)
+    """Remove residual-stream (hidden) channels.
 
-    pruned_model = clone_or_share(model, config.clone_model)
+    Slices the embedding, every norm, the inputs of q/k/v/gate/up, the outputs of
+    o/down and the LM head. Attention heads, ``head_dim`` and the rotary
+    embedding are untouched, so this is valid for any RoPE decoder.
+    """
     group_map = context.group_map()
-    selected_groups = [group_map[group_id] for group_id in plan.selected_group_ids]
-    residual_indices = sorted(
-        {
-            index
-            for group in selected_groups
-            for index in group.metadata["residual_indices"]
-        }
-    )
-    kv_indices = sorted(
-        {
-            index
-            for group in selected_groups
-            for index in group.metadata["kv_indices"]
-        }
-    )
-
-    if not residual_indices or not kv_indices:
-        raise ValueError("Channel-wise pruning must keep at least one channel bundle.")
-
-    new_hidden_size = len(residual_indices)
-    new_head_dim = len(selected_groups)
-    tied_embeddings = _is_tied_embedding(model, adapter)
-
-    source_embed = adapter.get_embed_tokens(pruned_model)
-    new_embed = nn.Embedding(source_embed.num_embeddings, new_hidden_size).to(
-        source_embed.weight.device,
-        dtype=source_embed.weight.dtype,
-    )
-    new_embed.weight.data.copy_(source_embed.weight.data[:, residual_indices])
-    set_module_by_path(
-        pruned_model,
-        adapter.module_path(pruned_model, source_embed),
-        new_embed,
-    )
-
-    final_norm = adapter.get_final_norm(pruned_model)
-    set_module_by_path(
-        pruned_model,
-        adapter.module_path(pruned_model, final_norm),
-        _slice_norm(final_norm, residual_indices),
-    )
-
-    lm_head = adapter.get_lm_head(pruned_model)
-    if lm_head is not None and hasattr(lm_head, "weight"):
-        new_lm_head = _slice_linear(lm_head, out_indices=None, in_indices=residual_indices)
-        if tied_embeddings:
-            new_lm_head.weight = adapter.get_embed_tokens(pruned_model).weight
-        set_module_by_path(
-            pruned_model,
-            adapter.module_path(pruned_model, lm_head),
-            new_lm_head,
+    missing = [group_id for group_id in plan.selected_group_ids if group_id not in group_map]
+    if missing:
+        raise ValueError(
+            f"Plan refers to unknown channel groups ({missing[0]} ...). Plans from carve-lm < 0.2 that pruned "
+            "head_dim channels ('channel.bundle*') cannot be applied; re-run selection."
         )
-
-    for layer_idx in range(len(adapter.get_layers(pruned_model))):
-        handles = adapter.get_layer_handles(pruned_model, layer_idx)
-        layer = handles.layer
-        layer.input_layernorm = _slice_norm(handles.input_layernorm, residual_indices)
-        layer.post_attention_layernorm = _slice_norm(
-            handles.post_attention_layernorm,
-            residual_indices,
-        )
-        adapter.set_attention_projection(
-            layer,
-            "q_proj",
-            _slice_linear(
-                handles.attention.q_proj,
-                out_indices=residual_indices,
-                in_indices=residual_indices,
-            ),
-        )
-        adapter.set_attention_projection(
-            layer,
-            "k_proj",
-            _slice_linear(
-                handles.attention.k_proj,
-                out_indices=kv_indices,
-                in_indices=residual_indices,
-            ),
-        )
-        adapter.set_attention_projection(
-            layer,
-            "v_proj",
-            _slice_linear(
-                handles.attention.v_proj,
-                out_indices=kv_indices,
-                in_indices=residual_indices,
-            ),
-        )
-        adapter.set_attention_projection(
-            layer,
-            "o_proj",
-            _slice_linear(
-                handles.attention.o_proj,
-                out_indices=residual_indices,
-                in_indices=residual_indices,
-            ),
-        )
-        adapter.patch_attention_metadata(
-            adapter.get_attention_module(layer),
-            num_heads=context.num_attention_heads,
-            num_key_value_heads=context.num_key_value_heads,
-            head_dim=new_head_dim,
-            hidden_size=new_hidden_size,
-        )
-
-        adapter.set_mlp_projection(
-            layer,
-            "gate_proj",
-            _slice_linear(handles.mlp.gate_proj, out_indices=None, in_indices=residual_indices),
-        )
-        adapter.set_mlp_projection(
-            layer,
-            "up_proj",
-            _slice_linear(handles.mlp.up_proj, out_indices=None, in_indices=residual_indices),
-        )
-        adapter.set_mlp_projection(
-            layer,
-            "down_proj",
-            _slice_linear(handles.mlp.down_proj, out_indices=residual_indices, in_indices=None),
-        )
-
-    adapter.patch_model_hidden_size(pruned_model, new_hidden_size)
-    pruned_model.config.head_dim = new_head_dim
-    _append_pruning_history(pruned_model, plan)
-    return pruned_model
+    return _apply_residual_channel_plan(model, adapter, context, plan, config)
 
 
-def _apply_hidden_stream_channelwise_plan(
+def _apply_residual_channel_plan(
     model,
     adapter: BaseModelAdapter,
     context: DiscoveryContext,
@@ -579,6 +460,13 @@ def _apply_hidden_stream_channelwise_plan(
         )
 
     adapter.patch_model_hidden_size(pruned_model, new_hidden_size)
+    # Configs that derive head_dim from hidden_size / num_heads must keep the original value.
+    head_dims = {
+        int(adapter.get_attention_handles(pruned_model, layer).head_dim)
+        for layer in adapter.get_layers(pruned_model)
+    }
+    if len(head_dims) == 1:
+        adapter.set_head_dim(pruned_model.config, head_dims.pop())
     _append_pruning_history(pruned_model, plan)
     return pruned_model
 

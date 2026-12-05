@@ -37,7 +37,7 @@ class MagnitudeGroupEstimator(_BaseContextMagnitudeEstimator):
 
 @ESTIMATOR_REGISTRY.register("magnitude.channel")
 class MagnitudeChannelEstimator(MagnitudeGroupEstimator):
-    """Magnitude estimator specialized for channel bundles."""
+    """Magnitude estimator for hidden (residual-stream) channels."""
 
     def estimate(
         self,

@@ -275,8 +275,8 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
 
         new_config = pruner._clone_config()
         pruner.adapter.set_num_attention_heads(new_config, target_num_attention_heads)
-        if not pruner.adapter.uses_hidden_stream_channel_pruning(pruner.model):
-            pruner.adapter.set_head_dim(new_config, pruner.head_dim)
+        # Pin head_dim: configs that derive it from hidden_size / num_heads would otherwise change it.
+        pruner.adapter.set_head_dim(new_config, pruner.head_dim)
         new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
 
         source_layers = pruner.adapter.get_layers(pruner.model)
@@ -332,8 +332,8 @@ class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
         new_config = pruner._clone_config()
         pruner.adapter.set_num_attention_heads(new_config, target_group * query_heads_per_group)
         pruner.adapter.set_num_key_value_heads(new_config, target_group)
-        if not pruner.adapter.uses_hidden_stream_channel_pruning(pruner.model):
-            pruner.adapter.set_head_dim(new_config, pruner.head_dim)
+        # Pin head_dim: configs that derive it from hidden_size / num_heads would otherwise change it.
+        pruner.adapter.set_head_dim(new_config, pruner.head_dim)
         new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
 
         source_layers = pruner.adapter.get_layers(pruner.model)
@@ -483,8 +483,8 @@ class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
 
         new_config = pruner._clone_config()
         pruner.adapter.set_hidden_size(new_config, target_embedding_size)
-        if not pruner.adapter.uses_hidden_stream_channel_pruning(pruner.model):
-            pruner.adapter.set_head_dim(new_config, pruner.head_dim)
+        # Pin head_dim: configs that derive it from hidden_size / num_heads would otherwise change it.
+        pruner.adapter.set_head_dim(new_config, pruner.head_dim)
         new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
 
         keep_indices = pruner._sorted_topk_indices(

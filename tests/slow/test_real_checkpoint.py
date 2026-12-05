@@ -105,3 +105,32 @@ def test_taylor_group_pruning_keeps_quality_and_matches_masking(checkpoint, tmp_
     pruner.save_pruned(tmp_path, result)
     loaded = WidthGroupPruner.load_pruned(tmp_path, device="cpu")
     assert _perplexity(loaded.model, batch) == pytest.approx(pruned, rel=1e-4)
+
+
+def test_channel_pruning_with_activation_scores(checkpoint, tmp_path):
+    from carve_lm.llm.estimators import ActivationEstimator
+    from carve_lm.llm.pruners import WidthChannelConfig, WidthChannelPruner
+
+    model, tokenizer, batch = checkpoint
+    base = _perplexity(model, batch)
+    loader = DataLoader([{"input_ids": batch["input_ids"][0], "attention_mask": batch["attention_mask"][0]}])
+    # One activation-norm tensor per normalisation site; a channel's score is their sum.
+    per_site = ActivationEstimator(model, device="cpu").estimate_embedding_channels(loader)
+    channel_scores = torch.stack(list(per_site.values())).sum(dim=0).tolist()
+
+    pruner = WidthChannelPruner(model, WidthChannelConfig(pruning_ratio=0.05))
+    pruner.discover()
+    result = pruner.apply(pruner.select({f"channel.hidden{i}": float(v) for i, v in enumerate(channel_scores)}))
+    pruned = _perplexity(result.model, batch)
+    # Measured: 9.4 -> 18.4 (magnitude.channel: ~1700, random: ~35). RoPE models stay valid.
+    assert pruned < 3 * base
+
+    prompt = tokenizer("Paris is the capital of", return_tensors="pt").input_ids
+    with torch.no_grad():
+        cached = result.model.generate(prompt, max_new_tokens=8, do_sample=False, use_cache=True)
+        uncached = result.model.generate(prompt, max_new_tokens=8, do_sample=False, use_cache=False)
+    assert torch.equal(cached, uncached)
+
+    result.model.save_pretrained(tmp_path / "hf")
+    reloaded = transformers.AutoModelForCausalLM.from_pretrained(tmp_path / "hf").eval()
+    assert _perplexity(reloaded, batch) == pytest.approx(pruned, rel=1e-4)

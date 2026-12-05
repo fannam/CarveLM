@@ -168,8 +168,9 @@ class WidthGroupPruner(_BaseStructuredPruner):
 
 class WidthChannelPruner(_BaseStructuredPruner):
     """
-    Structured width pruner that discovers channel bundles and prunes along
-    the hidden (embedding) dimension.
+    Structured width pruner over the residual stream: removes hidden (embedding)
+    channels everywhere they appear, leaving attention heads, ``head_dim`` and
+    rotary embeddings intact.
     """
 
     config_cls = WidthChannelConfig

@@ -16,6 +16,18 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
   (`DepthBlockPruner`, `DepthLayerPruner`) now renumbers `layer_idx` and remaps
   `layer_types` / `max_window_layers`. Before, `generate(use_cache=True)` raised
   `IndexError` on Llama and `from_pretrained` rejected pruned Qwen2/Qwen3 configs.
+- **`width.channel` no longer breaks RoPE models.** It used to remove channels
+  *inside* every attention head without touching the rotary embedding, so
+  pruned Llama/Mistral/Qwen models crashed on their first forward (and Qwen3,
+  whose `head_dim` is independent of `hidden_size`, failed during pruning). It
+  now removes residual-stream channels only (`channel.hidden<i>` groups);
+  heads, `head_dim` and RoPE are untouched, and the result reloads with plain
+  `from_pretrained`. Plans saved with the old `channel.bundle<i>` groups cannot
+  be replayed.
+- **Vision `width.channel` works on real Qwen2.5-VL / Qwen3-VL towers.** Units
+  are whole rotary frequencies (4 channels per head), the rotary table keeps
+  the original frequencies of the kept channels, and the patch-embedding width
+  and Qwen3-VL's learned position embedding are updated.
 - `ComponentPruner` no longer writes `attention_layer_to_prune` /
   `mlp_layer_to_prune` onto the *input* model's config.
 - Estimators read head counts per layer from the projection shapes, so they work

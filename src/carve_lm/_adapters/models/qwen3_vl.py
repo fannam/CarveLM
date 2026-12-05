@@ -68,7 +68,3 @@ class Qwen3VLModelAdapter(DecoderModelAdapter):
     def patch_num_hidden_layers(self, model, num_hidden_layers: int) -> None:
         self.ensure_supported(model)
         self.patch_decoder_config(model.config, "num_hidden_layers", num_hidden_layers)
-
-    def uses_hidden_stream_channel_pruning(self, model: nn.Module | None = None) -> bool:
-        del model
-        return True

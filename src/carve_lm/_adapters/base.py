@@ -362,16 +362,6 @@ class BaseModelAdapter(ABC):
         self.ensure_supported(model)
         self.patch_decoder_config(model.config, "num_hidden_layers", num_hidden_layers)
 
-    def uses_hidden_stream_channel_pruning(self, model: nn.Module | None = None) -> bool:
-        """Whether this family prunes the residual (hidden-stream) channel dimension.
-
-        Plain decoder LLMs prune width inside attention/MLP blocks, not the shared
-        residual stream, so this is ``False``. Multimodal decoders that expose a
-        prunable hidden stream override this to ``True``.
-        """
-        del model
-        return False
-
     @staticmethod
     def patch_decoder_config(config, attr: str, value: int) -> None:
         if hasattr(config, "text_config") and config.text_config is not None:

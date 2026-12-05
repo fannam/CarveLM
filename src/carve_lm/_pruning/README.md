@@ -191,27 +191,20 @@ If a layer keeps all groups of one family, that family is left unchanged.
 
 Implemented by `WidthChannelPruner` in `facade.py`.
 
-This family prunes a hidden channel bundle across the entire model, not per-layer.
+This family removes channels of the **residual stream** (the hidden / embedding dimension `D`) across the entire
+model. Attention heads, `head_dim` and rotary position embeddings are untouched, so it is valid for every RoPE
+decoder (Llama, Mistral, Qwen2/3, and the language model of Qwen-VL), including models whose `head_dim` is not
+`D / H_q`.
 
-### Discovery: per-head channel bundles
+### Discovery: one group per hidden channel
 
-`discover_channelwise()` groups channels by the offset inside each attention head.
+`discover_channelwise()` creates one group `channel.hidden<i>` per residual index `i in {0, ..., D - 1}`. It
+touches:
 
-For bundle index `c in {0, ..., d_h - 1}`:
-
-- residual indices:
-  `R(c) = {h d_h + c | h = 0, ..., H_q - 1}`
-- KV indices:
-  `K(c) = {g d_h + c | g = 0, ..., H_kv - 1}`
-
-One channel bundle touches:
-
-- embedding / LM-head columns,
-- final norm and layernorm coordinates,
-- attention input and output channels,
-- MLP input and output channels.
-
-Its width is `|R(c)| = H_q`, so keeping one bundle preserves one scalar channel per query head.
+- embedding / LM-head column `i`,
+- coordinate `i` of the final norm and of every layer's input / post-attention norm,
+- input column `i` of `q_proj`, `k_proj`, `v_proj`, `gate_proj`, `up_proj`,
+- output row `i` of `o_proj` and `down_proj`.
 
 ### Selection with `WidthChannelConfig`
 
@@ -219,46 +212,34 @@ The code first computes the unrounded hidden size target
 
 `D_raw = max(1, D - floor(D r))`
 
-Then it rounds this down to a multiple of
+Then it rounds this down to a multiple of `rho = round_to if round_to is not None else H_q`:
 
-`rho = round_to if round_to is not None else H_q`
+`D_keep = D_raw - (D_raw mod rho)` (or `rho` if that is non-positive),
 
-with the implementation rule
-
-`D_keep = D_raw - (D_raw mod rho)`
-
-If that becomes non-positive, the code falls back to `D_keep = rho`.
-
-Since one bundle contributes `H_q` residual channels, the number of kept bundles is
-
-`G_keep = max(1, D_keep / H_q)`
-
-Bundles are ranked by descending score, and the top `G_keep` are kept.
+and keeps the `D_keep` highest-scoring channels. `select_groups(keep=...)` keeps an arbitrary set instead.
 
 ### Execution
 
-Let `C_keep` be the kept bundle ids. The resulting indices are
+With `R_keep` the kept residual indices, embeddings / LM head keep columns `R_keep`, norms keep coordinates
+`R_keep`, `q/k/v/gate/up_proj` keep input columns `R_keep`, and `o_proj` / `down_proj` keep output rows `R_keep`.
+`hidden_size` becomes `|R_keep|`; `head_dim` is written to the config explicitly so models whose config derives it
+from `hidden_size / num_heads` reload with the original head width.
 
-- `R_keep = union_{c in C_keep} R(c)`
-- `K_keep = union_{c in C_keep} K(c)`
+> **Estimator note.** On SmolLM2-135M, removing 5% of hidden channels raised perplexity 9.4 → ~1700 with
+> `magnitude.channel` scores, ~35 with random ones and 18.4 with activation scores
+> (`ActivationEstimator.estimate_embedding_channels`, summed over norm sites, passed to `select`). A few residual
+> channels carry very large activations that weight norms do not reveal.
 
-The model is rewritten as follows:
+### Vision towers (`vlm.components.vision`, `width.channel`)
 
-- embeddings and LM head keep columns `R_keep`,
-- norms keep coordinates `R_keep`,
-- `q_proj` keeps output rows `R_keep` and input columns `R_keep`,
-- `k_proj` and `v_proj` keep output rows `K_keep` and input columns `R_keep`,
-- `o_proj` keeps output rows `R_keep` and input columns `R_keep`,
-- `gate_proj` and `up_proj` keep input columns `R_keep`,
-- `down_proj` keeps output rows `R_keep`.
-
-Finally:
-
-- `hidden_size` becomes `|R_keep|`,
-- `head_dim` becomes the number of kept bundles `|C_keep|`,
-- the number of query heads and KV heads stays unchanged.
-
-So width-channel pruning reduces per-head width, not the number of heads.
+Hugging Face vision attention ties its inner width to the hidden size (`qkv: dim -> 3 dim`,
+`head_dim = hidden_size / num_heads`), so vision hidden-channel pruning must shrink each head. With 2D RoPE (Qwen
+vision towers) a head's first half is split into row and column frequencies (`d_h / 4` each, one shared table) and
+`rotate_half` pairs channel `c` with `c + d_h / 2`. The prunable unit is therefore one **rotary frequency** `f`:
+channels `(f, f + d_h/4, f + d_h/2, f + 3 d_h/4)` of every head. After pruning, the rotary table keeps exactly
+the kept frequencies, so every remaining channel rotates by its original angle; the learned position embedding
+(Qwen3-VL) and the patch embedding width are sliced/updated too. Explicit `keep_channel_indices` that split a
+frequency group raise an error. Towers without RoPE keep one channel per unit.
 
 ## Component Pruner (`component`)
 

@@ -85,25 +85,23 @@ def test_channelwise_discovery_spans_hidden_stream_attention_mlp_and_lm_head():
     model = make_model(num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2, head_dim=2, hidden_size=8)
     context = discover_channelwise(model, WidthChannelPruner(model, WidthChannelConfig(pruning_ratio=0.5)).adapter)
 
-    assert len(context.groups) == 2
-    channel_group = context.groups[0]
-    assert channel_group.metadata["residual_indices"] == (0, 2, 4, 6)
-    assert channel_group.metadata["kv_indices"] == (0, 2)
+    # One group per residual (hidden) channel; attention head internals are not channels.
+    assert len(context.groups) == 8
+    channel_group = context.groups[2]
+    assert channel_group.group_id == "channel.hidden2"
+    assert channel_group.metadata["residual_indices"] == (2,)
     roles = {slice_spec.role for slice_spec in channel_group.dependent_slices}
+    assert not roles & {"q_proj_out", "k_proj_out", "v_proj_out", "o_proj_in"}
     assert {
         "embed_tokens_in",
         "final_norm",
         "lm_head_in",
         "input_norm",
         "post_attention_norm",
-        "q_proj_out",
         "q_proj_in",
-        "k_proj_out",
         "k_proj_in",
-        "v_proj_out",
         "v_proj_in",
         "o_proj_out",
-        "o_proj_in",
         "gate_proj_in",
         "up_proj_in",
         "down_proj_out",
@@ -455,26 +453,31 @@ def test_channelwise_execution_rewrites_hidden_stream_and_keeps_model_runnable()
         WidthChannelConfig(pruning_ratio=0.5, estimator=EstimatorSpec("random.group", {"seed": 0})),
     )
     context = pruner.discover()
-    scores = make_score_map(context, {"channel.bundle1"})
+    keep = {"channel.hidden1", "channel.hidden3", "channel.hidden5", "channel.hidden7"}
+    scores = make_score_map(context, keep)
     plan = pruner.select(scores)
     result = pruner.apply(plan)
     pruned_model = result.model
     pruned_attention = pruned_model.model.layers[0].self_attn
 
     expected_residual_indices = [1, 3, 5, 7]
-    expected_kv_indices = [1, 3]
     assert pruned_model.config.hidden_size == 4
-    assert pruned_model.config.head_dim == 1
-    assert pruned_attention.q_proj.weight.shape == (4, 4)
-    assert pruned_attention.k_proj.weight.shape == (2, 4)
-    assert pruned_attention.v_proj.weight.shape == (2, 4)
-    assert pruned_attention.o_proj.weight.shape == (4, 4)
+    assert pruned_model.config.head_dim == 2  # heads keep their width
+    assert pruned_attention.q_proj.weight.shape == (8, 4)
+    assert pruned_attention.k_proj.weight.shape == (4, 4)
+    assert pruned_attention.v_proj.weight.shape == (4, 4)
+    assert pruned_attention.o_proj.weight.shape == (4, 8)
+    torch.testing.assert_close(
+        pruned_attention.q_proj.weight, model.model.layers[0].self_attn.q_proj.weight[:, expected_residual_indices]
+    )
+    torch.testing.assert_close(
+        pruned_attention.o_proj.weight, model.model.layers[0].self_attn.o_proj.weight[expected_residual_indices]
+    )
     torch.testing.assert_close(
         pruned_model.model.embed_tokens.weight,
         model.model.embed_tokens.weight[:, expected_residual_indices],
     )
     assert plan.metadata["selected_residual_indices"] == expected_residual_indices
-    assert plan.metadata["selected_kv_indices"] == expected_kv_indices
 
     outputs = pruned_model(input_ids=torch.tensor([[1, 2, 3]], dtype=torch.long))
     assert outputs["logits"].shape == (1, 3, model.config.vocab_size)
@@ -546,7 +549,8 @@ def test_channelwise_persistence_roundtrip_recreates_logits_and_indices(tmp_path
         ),
     )
     context = pruner.discover()
-    result = pruner.apply(pruner.select(make_score_map(context, {"channel.bundle1"})))
+    keep = {"channel.hidden1", "channel.hidden3", "channel.hidden5", "channel.hidden7"}
+    result = pruner.apply(pruner.select(make_score_map(context, keep)))
     sample = {"input_ids": torch.tensor([[0, 1, 2]], dtype=torch.long)}
     expected_logits = result.model(**sample)["logits"]
     save_dir = tmp_path / "channel"

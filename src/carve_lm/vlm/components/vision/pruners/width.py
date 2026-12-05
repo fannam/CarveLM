@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import torch
+import torch.nn as nn
 
 from carve_lm._pruning.selection import ExplicitSelectionMixin
 from carve_lm._pruning.types import (
@@ -169,22 +170,36 @@ class WidthPruner:
         old_head_dim = self.adapter.head_dim(self.model, first_block)
         old_hidden_size = num_heads * old_head_dim
 
+        channel_groups = self._channel_groups(self.model, old_head_dim)
+        group_size = len(channel_groups[0])
         if keep_channel_indices is None:
             if target_hidden_size is None:
                 raise TypeError("target_hidden_size or keep_channel_indices must be provided.")
             if target_hidden_size <= 0 or target_hidden_size >= old_hidden_size:
                 raise ValueError(f"target_hidden_size must be in [1, {old_hidden_size}).")
-            if target_hidden_size % num_heads != 0:
-                raise ValueError("target_hidden_size must preserve whole per-head channel bundles.")
-            bundle_scores = self._bundle_scores(hidden_importance, old_head_dim, num_heads)
-            keep_count = target_hidden_size // num_heads
-            keep_channel_indices = sorted_topk_indices(bundle_scores, keep_count, device=self.device)
+            unit = num_heads * group_size
+            if target_hidden_size % unit != 0:
+                raise ValueError(
+                    f"target_hidden_size must be a multiple of {unit} "
+                    f"({num_heads} heads x {group_size} channel(s) per rotary frequency)."
+                )
+            channel_scores = self._bundle_scores(hidden_importance, old_head_dim, num_heads)
+            group_scores = torch.stack([channel_scores[list(group)].sum() for group in channel_groups])
+            keep_groups = sorted_topk_indices(group_scores, target_hidden_size // unit, device=self.device)
+            keep_channel_indices = sorted(channel for idx in keep_groups for channel in channel_groups[idx])
         else:
             keep_channel_indices = sorted({int(index) for index in keep_channel_indices})
             if not keep_channel_indices:
-                raise ValueError("At least one hidden channel bundle must be kept.")
+                raise ValueError("At least one hidden channel must be kept.")
             if min(keep_channel_indices) < 0 or max(keep_channel_indices) >= old_head_dim:
                 raise ValueError("keep_channel_indices must be valid per-head channel offsets.")
+            kept = set(keep_channel_indices)
+            for group in channel_groups:
+                if kept & set(group) and not set(group) <= kept:
+                    raise ValueError(
+                        f"keep_channel_indices must keep whole rotary groups: channels {group} share one rotary "
+                        "frequency (row/column halves and their rotate_half partners), so keep all or none of them."
+                    )
 
         keep_channel_indices = list(keep_channel_indices)
         new_head_dim = len(keep_channel_indices)
@@ -254,6 +269,9 @@ class WidthPruner:
                 slice_linear(output_projection, out_indices=residual_indices, in_indices=None),
             )
 
+        self._slice_position_embedding(pruned_model, residual_indices)
+        self.adapter.patch_patch_embed_width(pruned_model, new_hidden_size)
+        self._keep_rotary_frequencies(pruned_model, channel_groups, keep_channel_indices)
         self._slice_merger_input_boundary(pruned_model, residual_indices, old_hidden_size)
         self.adapter.patch_hidden_size(pruned_model, new_hidden_size)
         if record_history:
@@ -265,6 +283,35 @@ class WidthPruner:
                 selected_residual_indices=residual_indices,
             )
         return pruned_model
+
+    def _channel_groups(self, model, head_dim: int) -> list[tuple[int, ...]]:
+        groups = self.adapter.rotary_channel_groups(model, head_dim)
+        return groups if groups is not None else [(channel,) for channel in range(head_dim)]
+
+    def _slice_position_embedding(self, model, residual_indices: list[int]) -> None:
+        pos_embed = self.adapter.get_position_embedding(model)
+        if pos_embed is None:
+            return
+        new_embed = nn.Embedding(pos_embed.num_embeddings, len(residual_indices)).to(
+            pos_embed.weight.device, dtype=pos_embed.weight.dtype
+        )
+        new_embed.weight.data.copy_(pos_embed.weight.data[:, residual_indices])
+        self.adapter.get_visual_model(model).pos_embed = new_embed
+
+    def _keep_rotary_frequencies(self, model, channel_groups, keep_channel_indices) -> None:
+        """Keep the rotary frequencies of the kept channels, so each keeps its original angle.
+
+        (A config built from the new ``head_dim`` would compute different
+        frequencies; ``load_pruned`` replays this step, so it reloads correctly.)
+        """
+        rotary = self.adapter.get_rotary_embedding(model)
+        if rotary is None:
+            return
+        kept = set(keep_channel_indices)
+        kept_frequencies = [idx for idx, group in enumerate(channel_groups) if group[0] in kept]
+        rotary.register_buffer("inv_freq", rotary.inv_freq[kept_frequencies].clone(), persistent=False)
+        if hasattr(rotary, "dim"):
+            rotary.dim = 2 * len(kept_frequencies)
 
     def _slice_merger_input_boundary(
         self,
@@ -424,11 +471,11 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
             for block_idx in range(len(blocks))
         )
         groups = []
-        for channel_idx in range(first.head_dim):
+        for channel_idx, channel_offsets in enumerate(self._channel_groups(self.model, first.head_dim)):
             residual_indices = self._residual_indices(
                 num_heads=first.num_attention_heads,
                 head_dim=first.head_dim,
-                channel_indices=[channel_idx],
+                channel_indices=list(channel_offsets),
             )
             dependent_slices = []
             patch_projection = self.adapter.get_patch_embed_projection(self.model)
@@ -530,6 +577,7 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
                     metadata={
                         "residual_indices": tuple(residual_indices),
                         "channel_idx": channel_idx,
+                        "channel_offsets": tuple(channel_offsets),
                     },
                 )
             )
@@ -548,7 +596,7 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
             head_dim=first.head_dim,
             metadata={
                 "component": "vision",
-                "channel_group_kind": "per_head_channel_bundle",
+                "channel_group_kind": "per_head_rotary_frequency",
             },
         )
         return self._last_context
@@ -582,7 +630,7 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
             num_heads=first.num_attention_heads,
         )
         self._last_scores = {
-            group.group_id: float(bundle_scores[group.local_idx].item())
+            group.group_id: float(bundle_scores[list(group.metadata["channel_offsets"])].sum().item())
             for group in self._last_context.groups
         }
         return self._last_scores
@@ -597,7 +645,7 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
         context = self._last_context
         group_width = context.groups[0].width if context.groups else context.num_attention_heads
         raw_keep_hidden = max(1, context.hidden_size - int(context.hidden_size * self.config.pruning_ratio))
-        round_to = self.config.round_to or context.num_attention_heads
+        round_to = self.config.round_to or group_width
         if round_to % group_width != 0:
             raise ValueError(
                 f"round_to={round_to} must be a multiple of the channel bundle width {group_width}."
@@ -624,7 +672,9 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
         )
         if not selected_groups:
             raise ValueError("Vision channel pruning must keep at least one channel bundle.")
-        selected_channel_indices = [group.local_idx for group in selected_groups]
+        selected_channel_indices = sorted(
+            offset for group in selected_groups for offset in group.metadata["channel_offsets"]
+        )
         selected_residual_indices = self._residual_indices(
             num_heads=context.num_attention_heads,
             head_dim=context.head_dim,
@@ -639,7 +689,7 @@ class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
                 "round_to": None,
                 **metadata,
                 "target_hidden_size": len(selected_residual_indices),
-                "selected_channel_count": len(selected_groups),
+                "selected_channel_count": len(selected_channel_indices),
                 "selected_channel_indices": selected_channel_indices,
                 "selected_residual_indices": selected_residual_indices,
             },
