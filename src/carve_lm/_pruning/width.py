@@ -481,82 +481,26 @@ class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
                 f"target_embedding_size={target_embedding_size} exceeds available channels {global_scores.numel()}."
             )
 
-        new_config = pruner._clone_config()
-        pruner.adapter.set_hidden_size(new_config, target_embedding_size)
-        # Pin head_dim: configs that derive it from hidden_size / num_heads would otherwise change it.
-        pruner.adapter.set_head_dim(new_config, pruner.head_dim)
-        new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
-
         keep_indices = pruner._sorted_topk_indices(
             pruner._to_device_tensor(global_scores, pruner.device),
             target_embedding_size,
         ).tolist()
 
-        source_embed = pruner.adapter.get_embed_tokens(pruner.model)
-        target_embed = pruner.adapter.get_embed_tokens(new_model)
-        pruner._copy_tensor(target_embed.weight, source_embed.weight.data[:, keep_indices])
+        # Same rewrite as the structured ``width.channel`` pruner: slice a copy in place.
+        # (Rebuilding from a config is not possible for every model: e.g. HF Qwen2.5-VL
+        # derives the text head_dim from hidden_size and requires divisibility by heads.)
+        from .config import WidthChannelConfig
+        from .discovery import discover_channelwise
+        from .executors import apply_channelwise_plan, channelwise_plan_from_selected
 
-        source_lm_head = pruner.adapter.get_lm_head(pruner.model)
-        target_lm_head = pruner.adapter.get_lm_head(new_model)
-        if source_lm_head is not None and target_lm_head is not None and hasattr(source_lm_head, "weight"):
-            pruner._copy_tensor(target_lm_head.weight, source_lm_head.weight.data[:, keep_indices])
-            source_bias = getattr(source_lm_head, "bias", None)
-            target_bias = getattr(target_lm_head, "bias", None)
-            if source_bias is not None and target_bias is not None:
-                pruner._copy_tensor(target_bias, source_bias.data)
-
-        pruner._copy_tensor(
-            pruner.adapter.get_final_norm(new_model).weight,
-            pruner.adapter.get_final_norm(pruner.model).weight.data[keep_indices],
+        context = discover_channelwise(pruner.model, pruner.adapter)
+        plan = channelwise_plan_from_selected(
+            context, tuple(f"channel.hidden{index}" for index in sorted(keep_indices)), {}
         )
-
-        source_layers = pruner.adapter.get_layers(pruner.model)
-        target_layers = pruner.adapter.get_layers(new_model)
-        for source_layer, target_layer in zip(source_layers, target_layers, strict=True):
-            pruner._copy_tensor(
-                pruner.adapter.get_input_layernorm(target_layer).weight,
-                pruner.adapter.get_input_layernorm(source_layer).weight.data[keep_indices],
-            )
-            pruner._copy_tensor(
-                pruner.adapter.get_post_attention_layernorm(target_layer).weight,
-                pruner.adapter.get_post_attention_layernorm(source_layer).weight.data[keep_indices],
-            )
-
-            attention_src = pruner.adapter.get_attention_projections(source_layer)
-            attention_dst = pruner.adapter.get_attention_projections(target_layer)
-            for projection_src, projection_dst in (
-                (attention_src.q_proj, attention_dst.q_proj),
-                (attention_src.k_proj, attention_dst.k_proj),
-                (attention_src.v_proj, attention_dst.v_proj),
-            ):
-                pruner._copy_linear(
-                    projection_dst,
-                    projection_src.weight.data[:, keep_indices],
-                    projection_src.bias.data if projection_src.bias is not None else None,
-                )
-            pruner._copy_linear(
-                attention_dst.o_proj,
-                attention_src.o_proj.weight.data[keep_indices, :],
-                attention_src.o_proj.bias.data[keep_indices] if attention_src.o_proj.bias is not None else None,
-            )
-
-            mlp_src = pruner.adapter.get_mlp_projections(source_layer)
-            mlp_dst = pruner.adapter.get_mlp_projections(target_layer)
-            for projection_src, projection_dst in (
-                (mlp_src.gate_proj, mlp_dst.gate_proj),
-                (mlp_src.up_proj, mlp_dst.up_proj),
-            ):
-                pruner._copy_linear(
-                    projection_dst,
-                    projection_src.weight.data[:, keep_indices],
-                    projection_src.bias.data if projection_src.bias is not None else None,
-                )
-            pruner._copy_linear(
-                mlp_dst.down_proj,
-                mlp_src.down_proj.weight.data[keep_indices, :],
-                mlp_src.down_proj.bias.data[keep_indices] if mlp_src.down_proj.bias is not None else None,
-            )
-
+        new_model = apply_channelwise_plan(
+            pruner.model, pruner.adapter, context, plan, WidthChannelConfig(pruning_ratio=0.0)
+        )
+        new_model.to(pruner.device)
         return pruner._annotate_pruned_model(
             new_model,
             "element.embedding_channels",

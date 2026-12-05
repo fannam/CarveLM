@@ -15,7 +15,7 @@ from carve_lm._pruning.types import DiscoveryContext, PruningPlan, PruningResult
 
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
-from ._utils import append_pruning_history, slice_linear
+from ._utils import append_pruning_history
 from .config import BridgeChannelConfig
 from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
@@ -189,7 +189,7 @@ class BridgeChannelPruner(ExplicitSelectionMixin):
             language_plan,
             self.config,
         )
-        self._slice_merger_output(pruned_model, plan.metadata["selected_residual_indices"])
+        # apply_channelwise_plan also trims the merger outputs (adapter.slice_hidden_inputs).
         append_pruning_history(pruned_model, plan)
         result = PruningResult(
             model=pruned_model,
@@ -249,16 +249,5 @@ class BridgeChannelPruner(ExplicitSelectionMixin):
         if tensor.ndim != 1:
             raise ValueError("Merger output scores must resolve to a 1D tensor.")
         return tensor
-
-    def _slice_merger_output(self, model, selected_residual_indices: list[int]) -> None:
-        for merger in self.adapter.get_mergers(model):
-            fc2 = self.adapter.get_projections(merger).fc2
-            self.adapter.set_projection(
-                merger,
-                "fc2",
-                slice_linear(fc2, out_indices=list(selected_residual_indices), in_indices=None),
-            )
-        self.adapter.patch_output_hidden_size(model, len(selected_residual_indices))
-
 
 __all__ = ["BridgeChannelPruner"]

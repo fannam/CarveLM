@@ -460,6 +460,7 @@ def _apply_residual_channel_plan(
         )
 
     adapter.patch_model_hidden_size(pruned_model, new_hidden_size)
+    adapter.slice_hidden_inputs(pruned_model, residual_indices)
     # Configs that derive head_dim from hidden_size / num_heads must keep the original value.
     head_dims = {
         int(adapter.get_attention_handles(pruned_model, layer).head_dim)

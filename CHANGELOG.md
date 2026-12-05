@@ -24,6 +24,14 @@ layers that accumulated during 0.1.x. It contains breaking changes; the
   heads, `head_dim` and RoPE are untouched, and the result reloads with plain
   `from_pretrained`. Plans saved with the old `channel.bundle<i>` groups cannot
   be replayed.
+- **Language hidden-size pruning on a VLM keeps image inputs working.** The
+  structured `width.channel` pruner and `WidthPruner.prune_embeddings` now also
+  trim the vision mergers' outputs (main and deepstack) to the kept channels,
+  so image features still match the language embeddings. Text-only pruning
+  previously left the merger at the old width, and every image input failed.
+  `prune_embeddings` now shares the structured implementation; before, it could
+  not prune Qwen2.5-VL at all, because HF derives that model's text `head_dim`
+  from `hidden_size`.
 - **Vision `width.channel` works on real Qwen2.5-VL / Qwen3-VL towers.** Units
   are whole rotary frequencies (4 channels per head), the rotary table keeps
   the original frequencies of the kept channels, and the patch-embedding width

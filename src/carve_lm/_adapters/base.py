@@ -362,6 +362,15 @@ class BaseModelAdapter(ABC):
         self.ensure_supported(model)
         self.patch_decoder_config(model.config, "num_hidden_layers", num_hidden_layers)
 
+    def slice_hidden_inputs(self, model: nn.Module, residual_indices) -> None:
+        """Trim modules outside the decoder that write vectors into its hidden stream.
+
+        Called after the decoder's hidden size is reduced to ``residual_indices``.
+        Plain LLMs have none; multimodal adapters slice their vision mergers'
+        outputs so image features still match the language embeddings.
+        """
+        del model, residual_indices
+
     @staticmethod
     def patch_decoder_config(config, attr: str, value: int) -> None:
         if hasattr(config, "text_config") and config.text_config is not None:

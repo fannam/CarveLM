@@ -14,6 +14,13 @@ def _patch_decoder_config(config, attr: str, value: int) -> None:
 
 
 class Qwen2_5_VLModelAdapter(DecoderModelAdapter):
+    def slice_hidden_inputs(self, model, residual_indices) -> None:
+        """Vision mergers write image features into the language hidden stream."""
+        from carve_lm.vlm.components.merger.adapters import resolve_model_adapter as resolve_merger_adapter
+        from carve_lm.vlm.components.merger.pruners._utils import slice_merger_outputs
+
+        slice_merger_outputs(model, resolve_merger_adapter(model, "qwen2_5_vl"), residual_indices)
+
     def __init__(self):
         super().__init__(
             name="qwen2_5_vl",

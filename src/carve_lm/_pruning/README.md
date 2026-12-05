@@ -222,7 +222,8 @@ and keeps the `D_keep` highest-scoring channels. `select_groups(keep=...)` keeps
 
 With `R_keep` the kept residual indices, embeddings / LM head keep columns `R_keep`, norms keep coordinates
 `R_keep`, `q/k/v/gate/up_proj` keep input columns `R_keep`, and `o_proj` / `down_proj` keep output rows `R_keep`.
-`hidden_size` becomes `|R_keep|`; `head_dim` is written to the config explicitly so models whose config derives it
+On multimodal models the vision mergers' output rows are cut to `R_keep` as well, so image features
+still line up with the language embeddings. `hidden_size` becomes `|R_keep|`; `head_dim` is written to the config explicitly so models whose config derives it
 from `hidden_size / num_heads` reload with the original head width.
 
 > **Estimator note.** On SmolLM2-135M, removing 5% of hidden channels raised perplexity 9.4 → ~1700 with
