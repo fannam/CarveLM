@@ -17,5 +17,5 @@ __all__ = [
 
 def __getattr__(name: str):
     if name in __all__:
-        return import_module(".{}".format(name), __name__)
-    raise AttributeError("module {!r} has no attribute {!r}".format(__name__, name))
+        return import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

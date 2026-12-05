@@ -1,27 +1,29 @@
 """
-Shared element-level (Level-1) width pruner and pruning strategies.
+Element-level (Level-1) width pruner and its pruning strategies.
 
-Domain-agnostic: the LLM and VLM-language stacks register these classes into
-their own ``PRUNER_REGISTRY`` / ``PRUNING_STRATEGY_REGISTRY`` and bind the
-adapter resolver, strategy registry, and embedding-scoring helper through the
-``WidthPruner`` class hooks.
+Strategies live in ``PRUNING_STRATEGY_REGISTRY``; register a
+``BaseElementPruningStrategy`` subclass under ``"element.<name>"`` to add one.
 """
 from __future__ import annotations
 
 import copy
-import warnings
-from typing import Mapping
+from collections.abc import Mapping
 
 import torch
 import torch.nn as nn
 
+from carve_lm._core.registry import Registry
+from carve_lm._core.scoring import calculate_embedding_channels_global_score
+
 from .pruner_base import _BasePruner
+
+PRUNING_STRATEGY_REGISTRY: Registry[type] = Registry("pruning strategy")
 
 
 class BaseElementPruningStrategy:
     """Extension point for element-level pruning strategies."""
 
-    def prune(self, pruner: "WidthPruner", **kwargs):
+    def prune(self, pruner: WidthPruner, **kwargs):
         raise NotImplementedError
 
 
@@ -36,9 +38,8 @@ class WidthPruner(_BasePruner):
     * embedding channels (hidden dimension)
     """
 
-    # Domain hooks — bound on the per-domain WidthPruner subclass.
-    _strategy_registry = None
-    _embedding_global_score = None
+    _strategy_registry = PRUNING_STRATEGY_REGISTRY
+    _embedding_global_score = staticmethod(calculate_embedding_channels_global_score)
 
     def __init__(self, original_model, device: str = "cuda", model_adapter=None):
         super().__init__(model=original_model, device=device, model_adapter=model_adapter)
@@ -59,10 +60,6 @@ class WidthPruner(_BasePruner):
         self.original_hidden_size = self.adapter.hidden_size(self.model)
         self.head_dim = attention.head_dim
 
-    @staticmethod
-    def _warn_and_abort(message: str):
-        warnings.warn(message, stacklevel=2)
-        return None
 
     def _clone_config(self):
         return copy.deepcopy(self.model.config)
@@ -83,23 +80,20 @@ class WidthPruner(_BasePruner):
     def _annotate_pruned_model(self, pruned_model, strategy_name: str, **metadata):
         history = list(getattr(pruned_model.config, "pruning_history", []))
         history.append({"strategy": strategy_name, **metadata})
-        setattr(pruned_model.config, "pruning_history", history)
-        setattr(pruned_model.config, "last_pruning_strategy", strategy_name)
+        pruned_model.config.pruning_history = history
+        pruned_model.config.last_pruning_strategy = strategy_name
         return pruned_model
 
     def _normalize_strategy_name(self, strategy_name: str) -> str:
         registry = type(self)._strategy_registry
         if strategy_name in registry:
             return strategy_name
-        prefixed_name = "element.{}".format(strategy_name)
+        prefixed_name = f"element.{strategy_name}"
         if prefixed_name in registry:
             return prefixed_name
         available = ", ".join(self.available_strategies()) or "<empty>"
         raise KeyError(
-            "Unknown element pruning strategy '{}'. Available: {}.".format(
-                strategy_name,
-                available,
-            )
+            f"Unknown element pruning strategy '{strategy_name}'. Available: {available}."
         )
 
     def available_strategies(self) -> tuple[str, ...]:
@@ -122,18 +116,14 @@ class WidthPruner(_BasePruner):
             target_num_attention_heads=target_num_attention_heads,
         )
 
-    def prune_attention_group(
-        self,
-        head_importance=None,
-        target_group: int | None = None,
-        *,
-        group_importance=None,
-    ):
-        if target_group is None:
-            raise TypeError("target_group must be provided.")
+    def prune_attention_group(self, group_importance, target_group: int):
+        """Keep the ``target_group`` highest-scoring KV groups per layer.
+
+        ``group_importance`` maps layer index → one score per KV group, as
+        returned by ``estimate_attention_groups()``.
+        """
         return self.apply(
             "element.attention_group",
-            head_importance=head_importance,
             group_importance=group_importance,
             target_group=target_group,
         )
@@ -162,10 +152,7 @@ class WidthPruner(_BasePruner):
         missing_layers = [layer_idx for layer_idx in range(self.original_num_layers) if layer_idx not in score_map]
         if missing_layers:
             raise ValueError(
-                "{} is missing scores for layers {}.".format(
-                    score_name,
-                    missing_layers,
-                )
+                f"{score_name} is missing scores for layers {missing_layers}."
             )
 
         for layer_idx in range(self.original_num_layers):
@@ -173,25 +160,15 @@ class WidthPruner(_BasePruner):
             tensor = scores if torch.is_tensor(scores) else torch.as_tensor(scores)
             if tensor.ndim != 1:
                 raise ValueError(
-                    "{}[{}] must be a 1D tensor.".format(score_name, layer_idx)
+                    f"{score_name}[{layer_idx}] must be a 1D tensor."
                 )
             if expected_numel is not None and tensor.numel() != expected_numel:
                 raise ValueError(
-                    "{}[{}] must contain {} scores, received {}.".format(
-                        score_name,
-                        layer_idx,
-                        expected_numel,
-                        tensor.numel(),
-                    )
+                    f"{score_name}[{layer_idx}] must contain {expected_numel} scores, received {tensor.numel()}."
                 )
             if min_numel is not None and tensor.numel() < min_numel:
                 raise ValueError(
-                    "{}[{}] must contain at least {} scores, received {}.".format(
-                        score_name,
-                        layer_idx,
-                        min_numel,
-                        tensor.numel(),
-                    )
+                    f"{score_name}[{layer_idx}] must contain at least {min_numel} scores, received {tensor.numel()}."
                 )
 
     @staticmethod
@@ -220,57 +197,11 @@ class WidthPruner(_BasePruner):
             raise ValueError("num_attention_heads must be divisible by num_key_value_heads.")
         return self.original_num_attention_heads // self.original_num_key_value_heads
 
-    def _resolve_attention_group_scores(
-        self,
-        *,
-        head_importance,
-        group_importance,
-    ) -> Mapping[int, torch.Tensor]:
-        has_head_importance = head_importance is not None
-        has_group_importance = group_importance is not None
-
-        if has_head_importance == has_group_importance:
-            raise ValueError(
-                "Exactly one of group_importance or head_importance must be provided."
-            )
-
-        if has_group_importance:
-            self._validate_layer_score_map(
-                score_map=group_importance,
-                score_name="group_importance",
-                expected_numel=self.original_num_key_value_heads,
-            )
-            return group_importance
-
-        warnings.warn(
-            "head_importance for attention-group pruning is deprecated. "
-            "Pass group_importance from estimate_attention_groups() instead.",
-            stacklevel=3,
-        )
-        self._validate_layer_score_map(
-            score_map=head_importance,
-            score_name="head_importance",
-            expected_numel=self.original_num_attention_heads,
-        )
-
-        query_heads_per_group = self._query_heads_per_group()
-        resolved_scores = {}
-        for layer_idx in range(self.original_num_layers):
-            scores = self._to_device_tensor(head_importance[layer_idx], self.device)
-            resolved_scores[layer_idx] = scores.reshape(
-                self.original_num_key_value_heads,
-                query_heads_per_group,
-            ).mean(dim=1).cpu()
-        return resolved_scores
-
     @staticmethod
     def _copy_tensor(target_tensor: torch.Tensor, source_tensor: torch.Tensor) -> None:
         if tuple(target_tensor.shape) != tuple(source_tensor.shape):
             raise ValueError(
-                "Shape mismatch. Expected {}, got {}.".format(
-                    tuple(target_tensor.shape),
-                    tuple(source_tensor.shape),
-                )
+                f"Shape mismatch. Expected {tuple(target_tensor.shape)}, got {tuple(source_tensor.shape)}."
             )
         target_tensor.data.copy_(
             source_tensor.to(device=target_tensor.device, dtype=target_tensor.dtype)
@@ -312,6 +243,7 @@ class WidthPruner(_BasePruner):
         return embedding_importance if torch.is_tensor(embedding_importance) else torch.as_tensor(embedding_importance)
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.attention_query")
 class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
     def prune(
         self,
@@ -320,18 +252,19 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
         target_num_attention_heads: int,
     ):
         if target_num_attention_heads % pruner.original_num_key_value_heads != 0:
-            return pruner._warn_and_abort("Number of query heads is invalid.")
+            raise ValueError(
+                f"target_num_attention_heads ({target_num_attention_heads}) must be a multiple of "
+                f"num_key_value_heads ({pruner.original_num_key_value_heads})."
+            )
         if target_num_attention_heads == pruner.original_num_attention_heads:
-            return pruner._warn_and_abort("No attention heads need to be removed.")
+            raise ValueError("No attention heads need to be removed.")
         if target_num_attention_heads > pruner.original_num_attention_heads:
-            return pruner._warn_and_abort(
+            raise ValueError(
                 "New number of attention heads must not exceed the original one."
             )
         if target_num_attention_heads < pruner.original_num_key_value_heads:
-            return pruner._warn_and_abort(
-                "Number of attention heads must be at least {}.".format(
-                    pruner.original_num_key_value_heads
-                )
+            raise ValueError(
+                f"Number of attention heads must be at least {pruner.original_num_key_value_heads}."
             )
 
         pruner._validate_layer_score_map(
@@ -342,13 +275,13 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
 
         new_config = pruner._clone_config()
         pruner.adapter.set_num_attention_heads(new_config, target_num_attention_heads)
-        if not pruner.adapter.uses_hidden_stream_channel_pruning(pruner.model):
-            pruner.adapter.set_head_dim(new_config, pruner.head_dim)
+        # Pin head_dim: configs that derive it from hidden_size / num_heads would otherwise change it.
+        pruner.adapter.set_head_dim(new_config, pruner.head_dim)
         new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
 
         source_layers = pruner.adapter.get_layers(pruner.model)
         target_layers = pruner.adapter.get_layers(new_model)
-        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers)):
+        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers, strict=True)):
             source_scores = pruner._to_device_tensor(head_importance[layer_idx], pruner.device)
             keep_indices = pruner._sorted_topk_indices(
                 source_scores,
@@ -380,39 +313,33 @@ class AttentionQueryPruningStrategy(BaseElementPruningStrategy):
         )
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.attention_group")
 class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
-    def prune(
-        self,
-        pruner: WidthPruner,
-        head_importance=None,
-        target_group: int | None = None,
-        group_importance=None,
-    ):
-        if target_group is None:
-            raise TypeError("target_group must be provided.")
-
+    def prune(self, pruner: WidthPruner, group_importance, target_group: int):
         query_heads_per_group = pruner._query_heads_per_group()
         if target_group >= pruner.original_num_key_value_heads:
-            return pruner._warn_and_abort("target_group does not remove any attention group.")
+            raise ValueError("target_group does not remove any attention group.")
         if target_group <= 0:
-            return pruner._warn_and_abort("target_group must be a positive integer.")
+            raise ValueError("target_group must be a positive integer.")
 
-        resolved_group_scores = pruner._resolve_attention_group_scores(
-            head_importance=head_importance,
-            group_importance=group_importance,
+        pruner._validate_layer_score_map(
+            score_map=group_importance,
+            score_name="group_importance",
+            expected_numel=pruner.original_num_key_value_heads,
         )
+        resolved_group_scores = group_importance
 
         new_config = pruner._clone_config()
         pruner.adapter.set_num_attention_heads(new_config, target_group * query_heads_per_group)
         pruner.adapter.set_num_key_value_heads(new_config, target_group)
-        if not pruner.adapter.uses_hidden_stream_channel_pruning(pruner.model):
-            pruner.adapter.set_head_dim(new_config, pruner.head_dim)
+        # Pin head_dim: configs that derive it from hidden_size / num_heads would otherwise change it.
+        pruner.adapter.set_head_dim(new_config, pruner.head_dim)
         new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
 
         source_layers = pruner.adapter.get_layers(pruner.model)
         target_layers = pruner.adapter.get_layers(new_model)
 
-        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers)):
+        for layer_idx, (source_layer, target_layer) in enumerate(zip(source_layers, target_layers, strict=True)):
             group_scores = pruner._to_device_tensor(resolved_group_scores[layer_idx], pruner.device)
             keep_groups = pruner._sorted_topk_indices(group_scores, target_group)
 
@@ -464,6 +391,7 @@ class AttentionGroupPruningStrategy(BaseElementPruningStrategy):
         )
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.mlp")
 class MLPPruningStrategy(BaseElementPruningStrategy):
     def prune(
         self,
@@ -472,11 +400,11 @@ class MLPPruningStrategy(BaseElementPruningStrategy):
         target_num_neurons: int,
     ):
         if target_num_neurons >= pruner.original_intermediate_size:
-            return pruner._warn_and_abort(
+            raise ValueError(
                 "target_num_neurons is larger than or equal to the original intermediate size."
             )
         if target_num_neurons <= 0:
-            return pruner._warn_and_abort("target_num_neurons must be a positive integer.")
+            raise ValueError("target_num_neurons must be a positive integer.")
 
         pruner._validate_layer_score_map(
             score_map=neuron_importance,
@@ -530,6 +458,7 @@ class MLPPruningStrategy(BaseElementPruningStrategy):
         )
 
 
+@PRUNING_STRATEGY_REGISTRY.register("element.embedding_channels")
 class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
     def prune(
         self,
@@ -538,99 +467,40 @@ class EmbeddingChannelPruningStrategy(BaseElementPruningStrategy):
         target_embedding_size: int,
     ):
         if target_embedding_size >= pruner.original_hidden_size:
-            return pruner._warn_and_abort(
+            raise ValueError(
                 "target_embedding_size is larger than or equal to the original hidden size."
             )
         if target_embedding_size <= 0:
-            return pruner._warn_and_abort("target_embedding_size must be a positive integer.")
+            raise ValueError("target_embedding_size must be a positive integer.")
 
         global_scores = pruner._global_embedding_scores(embedding_importance)
         if global_scores.ndim != 1:
             raise ValueError("embedding_importance must resolve to a 1D tensor.")
         if target_embedding_size > global_scores.numel():
             raise ValueError(
-                "target_embedding_size={} exceeds available channels {}.".format(
-                    target_embedding_size,
-                    global_scores.numel(),
-                )
+                f"target_embedding_size={target_embedding_size} exceeds available channels {global_scores.numel()}."
             )
-
-        new_config = pruner._clone_config()
-        pruner.adapter.set_hidden_size(new_config, target_embedding_size)
-        if not pruner.adapter.uses_hidden_stream_channel_pruning(pruner.model):
-            pruner.adapter.set_head_dim(new_config, pruner.head_dim)
-        new_model = pruner._load_matching_state(pruner._instantiate_model(new_config))
 
         keep_indices = pruner._sorted_topk_indices(
             pruner._to_device_tensor(global_scores, pruner.device),
             target_embedding_size,
         ).tolist()
 
-        source_embed = pruner.adapter.get_embed_tokens(pruner.model)
-        target_embed = pruner.adapter.get_embed_tokens(new_model)
-        pruner._copy_tensor(target_embed.weight, source_embed.weight.data[:, keep_indices])
+        # Same rewrite as the structured ``width.channel`` pruner: slice a copy in place.
+        # (Rebuilding from a config is not possible for every model: e.g. HF Qwen2.5-VL
+        # derives the text head_dim from hidden_size and requires divisibility by heads.)
+        from .config import WidthChannelConfig
+        from .discovery import discover_channelwise
+        from .executors import apply_channelwise_plan, channelwise_plan_from_selected
 
-        source_lm_head = pruner.adapter.get_lm_head(pruner.model)
-        target_lm_head = pruner.adapter.get_lm_head(new_model)
-        if source_lm_head is not None and target_lm_head is not None and hasattr(source_lm_head, "weight"):
-            pruner._copy_tensor(target_lm_head.weight, source_lm_head.weight.data[:, keep_indices])
-            source_bias = getattr(source_lm_head, "bias", None)
-            target_bias = getattr(target_lm_head, "bias", None)
-            if source_bias is not None and target_bias is not None:
-                pruner._copy_tensor(target_bias, source_bias.data)
-
-        pruner._copy_tensor(
-            pruner.adapter.get_final_norm(new_model).weight,
-            pruner.adapter.get_final_norm(pruner.model).weight.data[keep_indices],
+        context = discover_channelwise(pruner.model, pruner.adapter)
+        plan = channelwise_plan_from_selected(
+            context, tuple(f"channel.hidden{index}" for index in sorted(keep_indices)), {}
         )
-
-        source_layers = pruner.adapter.get_layers(pruner.model)
-        target_layers = pruner.adapter.get_layers(new_model)
-        for source_layer, target_layer in zip(source_layers, target_layers):
-            pruner._copy_tensor(
-                pruner.adapter.get_input_layernorm(target_layer).weight,
-                pruner.adapter.get_input_layernorm(source_layer).weight.data[keep_indices],
-            )
-            pruner._copy_tensor(
-                pruner.adapter.get_post_attention_layernorm(target_layer).weight,
-                pruner.adapter.get_post_attention_layernorm(source_layer).weight.data[keep_indices],
-            )
-
-            attention_src = pruner.adapter.get_attention_projections(source_layer)
-            attention_dst = pruner.adapter.get_attention_projections(target_layer)
-            for projection_src, projection_dst in (
-                (attention_src.q_proj, attention_dst.q_proj),
-                (attention_src.k_proj, attention_dst.k_proj),
-                (attention_src.v_proj, attention_dst.v_proj),
-            ):
-                pruner._copy_linear(
-                    projection_dst,
-                    projection_src.weight.data[:, keep_indices],
-                    projection_src.bias.data if projection_src.bias is not None else None,
-                )
-            pruner._copy_linear(
-                attention_dst.o_proj,
-                attention_src.o_proj.weight.data[keep_indices, :],
-                attention_src.o_proj.bias.data[keep_indices] if attention_src.o_proj.bias is not None else None,
-            )
-
-            mlp_src = pruner.adapter.get_mlp_projections(source_layer)
-            mlp_dst = pruner.adapter.get_mlp_projections(target_layer)
-            for projection_src, projection_dst in (
-                (mlp_src.gate_proj, mlp_dst.gate_proj),
-                (mlp_src.up_proj, mlp_dst.up_proj),
-            ):
-                pruner._copy_linear(
-                    projection_dst,
-                    projection_src.weight.data[:, keep_indices],
-                    projection_src.bias.data if projection_src.bias is not None else None,
-                )
-            pruner._copy_linear(
-                mlp_dst.down_proj,
-                mlp_src.down_proj.weight.data[keep_indices, :],
-                mlp_src.down_proj.bias.data[keep_indices] if mlp_src.down_proj.bias is not None else None,
-            )
-
+        new_model = apply_channelwise_plan(
+            pruner.model, pruner.adapter, context, plan, WidthChannelConfig(pruning_ratio=0.0)
+        )
+        new_model.to(pruner.device)
         return pruner._annotate_pruned_model(
             new_model,
             "element.embedding_channels",

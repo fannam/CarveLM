@@ -37,7 +37,7 @@ class SyntheticVLMTextConfig:
     head_dim: int = 2
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticVLMTextConfig":
+    def from_dict(cls, payload: dict) -> SyntheticVLMTextConfig:
         return cls(**payload)
 
     def to_dict(self) -> dict:
@@ -58,7 +58,7 @@ class SyntheticVLMConfig:
             setattr(self, field_name, getattr(self.text_config, field_name))
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticVLMConfig":
+    def from_dict(cls, payload: dict) -> SyntheticVLMConfig:
         text_config = payload.get("text_config", {})
         if not isinstance(text_config, SyntheticVLMTextConfig):
             text_config = SyntheticVLMTextConfig.from_dict(text_config)
@@ -221,7 +221,7 @@ def make_synthetic_vlm(**overrides) -> SyntheticVLMModel:
         vision_feature_size=overrides.pop("vision_feature_size", 4),
     )
     if overrides:
-        raise TypeError("Unknown SyntheticVLMConfig overrides: {}".format(sorted(overrides)))
+        raise TypeError(f"Unknown SyntheticVLMConfig overrides: {sorted(overrides)}")
     return SyntheticVLMModel(config)
 
 
@@ -235,7 +235,7 @@ class SyntheticQwenVisionConfig:
     out_hidden_size: int = 8
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticQwenVisionConfig":
+    def from_dict(cls, payload: dict) -> SyntheticQwenVisionConfig:
         return cls(**payload)
 
     def to_dict(self) -> dict:
@@ -249,7 +249,7 @@ class SyntheticQwen25VLConfig:
     tie_word_embeddings: bool = False
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticQwen25VLConfig":
+    def from_dict(cls, payload: dict) -> SyntheticQwen25VLConfig:
         text_config = payload.get("text_config", {})
         vision_config = payload.get("vision_config", {})
         if not isinstance(text_config, SyntheticVLMTextConfig):
@@ -449,9 +449,7 @@ def make_synthetic_qwen2_5_vl(**overrides) -> SyntheticQwen25VLModel:
     )
     if overrides or vision_payload:
         raise TypeError(
-            "Unknown SyntheticQwen25VLConfig overrides: {}".format(
-                sorted((*overrides.keys(), *vision_payload.keys()))
-            )
+            f"Unknown SyntheticQwen25VLConfig overrides: {sorted((*overrides.keys(), *vision_payload.keys()))}"
         )
     return SyntheticQwen25VLModel(config)
 
@@ -467,7 +465,7 @@ class SyntheticQwen3VisionConfig:
     deepstack_visual_indexes: tuple[int, ...] = (0,)
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticQwen3VisionConfig":
+    def from_dict(cls, payload: dict) -> SyntheticQwen3VisionConfig:
         payload = dict(payload)
         if "deepstack_visual_indexes" in payload:
             payload["deepstack_visual_indexes"] = tuple(payload["deepstack_visual_indexes"])
@@ -486,7 +484,7 @@ class SyntheticQwen3VLConfig:
     tie_word_embeddings: bool = False
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticQwen3VLConfig":
+    def from_dict(cls, payload: dict) -> SyntheticQwen3VLConfig:
         text_config = payload.get("text_config", {})
         vision_config = payload.get("vision_config", {})
         if not isinstance(text_config, SyntheticVLMTextConfig):
@@ -687,7 +685,7 @@ class SyntheticQwen3VLModel(nn.Module):
     ):
         del use_cache
         if kwargs:
-            raise TypeError("Unexpected SyntheticQwen3VLModel inputs: {}".format(sorted(kwargs)))
+            raise TypeError(f"Unexpected SyntheticQwen3VLModel inputs: {sorted(kwargs)}")
         if pixel_values is None:
             raise ValueError("pixel_values is required for SyntheticQwen3VLModel.")
 
@@ -758,8 +756,6 @@ def make_synthetic_qwen3_vl(**overrides) -> SyntheticQwen3VLModel:
     )
     if overrides or vision_payload:
         raise TypeError(
-            "Unknown SyntheticQwen3VLConfig overrides: {}".format(
-                sorted((*overrides.keys(), *vision_payload.keys()))
-            )
+            f"Unknown SyntheticQwen3VLConfig overrides: {sorted((*overrides.keys(), *vision_payload.keys()))}"
         )
     return SyntheticQwen3VLModel(config)

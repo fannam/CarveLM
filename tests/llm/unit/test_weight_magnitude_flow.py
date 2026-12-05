@@ -7,8 +7,8 @@ import torch
 import torch.nn as nn
 
 from carve_lm.llm.adapters import AttentionProjectionBundle, BaseModelAdapter, MLPProjectionBundle
-from carve_lm.llm.estimators import WeightMagnitudeElementEstimator
-from carve_lm.llm.pruners import ElementPruner
+from carve_lm.llm.estimators import MagnitudeEstimator
+from carve_lm.llm.pruners import WidthPruner
 
 
 class WeightOnlyNorm(nn.Module):
@@ -216,7 +216,7 @@ def test_estimate_attention_heads_scores_query_slices_only(adapter):
         attention.o_proj.weight[0, 4] = 30.0
         attention.o_proj.weight[0, 6] = 40.0
 
-    estimator = WeightMagnitudeElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = MagnitudeEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_attention_heads(agg="l1")
 
     torch.testing.assert_close(scores[0], torch.tensor([13.0, 24.0, 35.0, 46.0]))
@@ -226,7 +226,7 @@ def test_estimate_attention_groups_scores_group_slices_only(adapter):
     model = make_model()
     fill_attention_group_markers(model)
 
-    estimator = WeightMagnitudeElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = MagnitudeEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_attention_groups(agg="l1")
 
     assert scores[0].shape == (2,)
@@ -246,7 +246,7 @@ def test_estimate_mlp_neurons_scores_coupled_slices(adapter):
         mlp.down_proj.weight[0, 0] = 1000.0
         mlp.down_proj.weight[0, 1] = 1.0
 
-    estimator = WeightMagnitudeElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = MagnitudeEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_mlp_neurons(agg="l1")
 
     torch.testing.assert_close(scores[0], torch.tensor([1101.0, 52.0, 0.0]))
@@ -273,7 +273,7 @@ def test_estimate_embedding_channels_covers_hidden_stream_and_deduplicates_tied_
         layer.mlp.up_proj.weight[0, 0] = 1.0
         layer.mlp.down_proj.weight[0, 0] = 1.0
 
-    estimator = WeightMagnitudeElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = MagnitudeEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_embedding_channels(agg="l1")
 
     torch.testing.assert_close(
@@ -286,10 +286,10 @@ def test_prune_attention_group_accepts_group_importance_from_estimator(adapter):
     model = make_model()
     fill_attention_group_markers(model)
 
-    estimator = WeightMagnitudeElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = MagnitudeEstimator(model, device="cpu", model_adapter=adapter)
     group_importance = estimator.estimate_attention_groups(agg="l1")
 
-    pruner = ElementPruner(model, device="cpu", model_adapter=adapter)
+    pruner = WidthPruner(model, device="cpu", model_adapter=adapter)
     pruned_model = pruner.prune_attention_group(
         group_importance=group_importance,
         target_group=1,
@@ -300,36 +300,29 @@ def test_prune_attention_group_accepts_group_importance_from_estimator(adapter):
     assert_group_one_kept(model, pruned_model)
 
 
-def test_prune_attention_group_legacy_head_importance_warns_and_still_prunes(adapter):
+def test_prune_attention_group_validates_group_importance(adapter):
     model = make_model()
-    fill_attention_group_markers(model)
+    pruner = WidthPruner(model, device="cpu", model_adapter=adapter)
 
-    pruner = ElementPruner(model, device="cpu", model_adapter=adapter)
-    head_importance = {0: torch.tensor([1.0, 1.0, 10.0, 10.0])}
+    with pytest.raises(ValueError, match="group_importance"):
+        pruner.prune_attention_group(group_importance={}, target_group=1)
 
-    with pytest.warns(UserWarning, match="head_importance"):
-        pruned_model = pruner.prune_attention_group(
-            head_importance=head_importance,
-            target_group=1,
-        )
-
-    assert pruned_model.config.num_attention_heads == 2
-    assert pruned_model.config.num_key_value_heads == 1
-    assert_group_one_kept(model, pruned_model)
+    with pytest.raises(ValueError, match="group_importance"):
+        # One score per query head instead of one per KV group.
+        pruner.prune_attention_group(group_importance={0: torch.tensor([1.0, 1.0, 10.0, 10.0])}, target_group=1)
 
 
-def test_prune_attention_group_requires_exactly_one_score_input(adapter):
-    model = make_model()
-    pruner = ElementPruner(model, device="cpu", model_adapter=adapter)
-    head_importance = {0: torch.tensor([1.0, 1.0, 10.0, 10.0])}
-    group_importance = {0: torch.tensor([1.0, 10.0])}
+@pytest.mark.parametrize(
+    "method, kwargs",
+    [
+        ("prune_attention_query", {"head_importance": None, "target_num_attention_heads": 3}),
+        ("prune_attention_group", {"group_importance": None, "target_group": 0}),
+        ("prune_mlp", {"neuron_importance": None, "target_num_neurons": 0}),
+    ],
+)
+def test_width_pruner_rejects_invalid_targets(method, kwargs):
+    from tests.fixtures.synthetic_models import SyntheticCausalLM, SyntheticConfig
 
-    with pytest.raises(ValueError, match="Exactly one of group_importance or head_importance"):
-        pruner.prune_attention_group(target_group=1)
-
-    with pytest.raises(ValueError, match="Exactly one of group_importance or head_importance"):
-        pruner.prune_attention_group(
-            head_importance=head_importance,
-            group_importance=group_importance,
-            target_group=1,
-        )
+    pruner = WidthPruner(SyntheticCausalLM(SyntheticConfig()), device="cpu")
+    with pytest.raises(ValueError):
+        getattr(pruner, method)(**kwargs)

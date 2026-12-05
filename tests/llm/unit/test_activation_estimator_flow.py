@@ -7,7 +7,7 @@ import torch.nn as nn
 from torch.utils.data import DataLoader
 
 from carve_lm.llm.adapters import AttentionProjectionBundle, BaseModelAdapter, MLPProjectionBundle
-from carve_lm.llm.estimators import ActivationElementEstimator
+from carve_lm.llm.estimators import ActivationEstimator
 
 
 class IdentityNorm(nn.Module):
@@ -217,7 +217,7 @@ def test_activation_mlp_neuron_aggregations_match_global_statistics():
     )
 
     dataloader = make_dataloader([0, 1])
-    estimator = ActivationElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = ActivationEstimator(model, device="cpu", model_adapter=adapter)
 
     expected_by_agg = {
         "sum": torch.tensor([6.0, 8.0, 10.0]),
@@ -242,7 +242,7 @@ def test_activation_attention_heads_support_non_contiguous_o_proj_inputs():
         },
     )
 
-    estimator = ActivationElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = ActivationEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_attention_heads(make_dataloader([0, 1]), agg="sum")
 
     torch.testing.assert_close(scores[0], torch.tensor([22.0, 38.0]))
@@ -264,7 +264,7 @@ def test_activation_attention_groups_compute_direct_group_scores():
         },
     )
 
-    estimator = ActivationElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = ActivationEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_attention_groups(make_dataloader([0, 1]), agg="sum")
 
     expected = torch.tensor(
@@ -289,7 +289,7 @@ def test_activation_embedding_channels_are_reported_per_norm_site():
         },
     )
 
-    estimator = ActivationElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = ActivationEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_embedding_channels(make_dataloader([0, 1]), agg="mean")
 
     assert set(scores) == {"input_layernorm_0", "post_attention_layernorm_0", "final_norm"}
@@ -308,7 +308,7 @@ def test_activation_variance_is_zero_for_single_observation():
         },
     )
 
-    estimator = ActivationElementEstimator(model, device="cpu", model_adapter=adapter)
+    estimator = ActivationEstimator(model, device="cpu", model_adapter=adapter)
     scores = estimator.estimate_mlp_neurons(make_dataloader([0]), agg="var")
 
     torch.testing.assert_close(scores[0], torch.zeros(3))

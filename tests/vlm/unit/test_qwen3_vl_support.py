@@ -263,7 +263,7 @@ def test_qwen3_vl_merger_pruner_manifest_roundtrip(tmp_path: Path):
 
     save_dir = tmp_path / "qwen3_merger"
     structured.save_pruned(save_dir, result)
-    loaded = MergerWidthPruner.load_pruned(save_dir, device="cpu")
+    loaded = MergerWidthPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
     actual_logits = loaded.model(**make_qwen3_forward_inputs())["logits"]
 
     torch.testing.assert_close(actual_logits, expected_logits)

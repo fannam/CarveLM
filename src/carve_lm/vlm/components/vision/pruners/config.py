@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
+
+from carve_lm._pruning.config import DepthLayerConfig as _SharedDepthLayerConfig
 
 
 def _validate_ratio(name: str, value: float) -> None:
     if not 0.0 <= value < 1.0:
-        raise ValueError("{} must be in [0.0, 1.0).".format(name))
+        raise ValueError(f"{name} must be in [0.0, 1.0).")
 
 
 @dataclass(frozen=True)
@@ -23,7 +25,7 @@ class EstimatorSpec:
         return {"name": self.name, "kwargs": dict(self.kwargs)}
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "EstimatorSpec":
+    def from_dict(cls, payload: dict) -> EstimatorSpec:
         return cls(name=payload["name"], kwargs=dict(payload.get("kwargs", {})))
 
 
@@ -54,28 +56,12 @@ class WidthChannelConfig:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthChannelConfig":
+    def from_dict(cls, payload: dict) -> WidthChannelConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
         return cls(**payload)
 
 
-@dataclass(frozen=True)
-class DepthLayerConfig:
-    target_num_layers: int
-    keep_strategy: str = "prefix"
-    clone_model: bool = True
-
-    def __post_init__(self) -> None:
-        if self.target_num_layers <= 0:
-            raise ValueError("target_num_layers must be positive.")
-        if self.keep_strategy != "prefix":
-            raise ValueError("Only keep_strategy='prefix' is supported.")
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, payload: dict) -> "DepthLayerConfig":
-        return cls(**payload)
+# Shared with the decoder stacks so every depth pruner has the same keep strategies.
+DepthLayerConfig = _SharedDepthLayerConfig

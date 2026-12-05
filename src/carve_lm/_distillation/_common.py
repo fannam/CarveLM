@@ -159,7 +159,7 @@ def masked_feature_loss(
         raise ValueError("Feature loss mask does not contain any valid tokens.")
 
     losses = []
-    for proj, s_feat, t_feat in zip(projectors, student_feats, teacher_feats):
+    for proj, s_feat, t_feat in zip(projectors, student_feats, teacher_feats, strict=True):
         projected = proj(s_feat.float())[loss_mask]
         target = t_feat.float()[loss_mask]
         losses.append(F.mse_loss(projected, target, reduction="mean"))

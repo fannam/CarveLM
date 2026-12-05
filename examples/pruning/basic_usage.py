@@ -14,7 +14,9 @@ def main() -> None:
     head_scores = estimator.estimate_attention_heads(agg="l1")
     pruned_model = pruner.prune_attention_query(
         head_importance=head_scores,
-        target_num_attention_heads=model.config.num_attention_heads // 2,
+        # Must stay a multiple of num_key_value_heads (GQA): keep half of each group's query heads.
+        target_num_attention_heads=model.config.num_key_value_heads
+        * max(1, model.config.num_attention_heads // model.config.num_key_value_heads // 2),
     )
     print(pruned_model.config.num_attention_heads)
 

@@ -6,7 +6,7 @@ from typing import Any
 
 def _validate_ratio(name: str, value: float) -> None:
     if not 0.0 <= value < 1.0:
-        raise ValueError("{} must be in [0.0, 1.0).".format(name))
+        raise ValueError(f"{name} must be in [0.0, 1.0).")
 
 
 def _normalize_layers(value):
@@ -29,84 +29,64 @@ class EstimatorSpec:
         return {"name": self.name, "kwargs": dict(self.kwargs)}
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "EstimatorSpec":
+    def from_dict(cls, payload: dict) -> EstimatorSpec:
         return cls(
             name=payload["name"],
             kwargs=dict(payload.get("kwargs", {})),
         )
 
 
-@dataclass(frozen=True)
-class ImportanceConfig:
-    kind: str
-    taylor_variant: str | None = None
-    calibration_steps: int | None = None
-    seed: int = 0
-    loss: str = "causal_lm"
-
-    def __post_init__(self) -> None:
-        valid_kinds = {"random", "l1", "l2", "taylor"}
-        if self.kind not in valid_kinds:
-            raise ValueError("kind must be one of {}.".format(sorted(valid_kinds)))
-        if self.kind == "taylor":
-            valid_variants = {"param_first", "param_second", "param_mix", "vectorize"}
-            if self.taylor_variant not in valid_variants:
-                raise ValueError(
-                    "taylor_variant must be one of {} when kind='taylor'.".format(
-                        sorted(valid_variants)
-                    )
-                )
-        elif self.taylor_variant is not None:
-            raise ValueError("taylor_variant is only valid when kind='taylor'.")
-        if self.calibration_steps is not None and self.calibration_steps <= 0:
-            raise ValueError("calibration_steps must be positive when provided.")
-        if self.loss != "causal_lm":
-            raise ValueError("Only loss='causal_lm' is supported in v1.")
-
-    def to_estimator_spec(self, *, mode: str) -> EstimatorSpec:
-        if self.kind == "random":
-            return EstimatorSpec(
-                name="random.group",
-                kwargs={"seed": self.seed},
-            )
-        if self.kind in {"l1", "l2"}:
-            estimator_name = "magnitude.channel" if mode == "channel" else "magnitude.group"
-            return EstimatorSpec(
-                name=estimator_name,
-                kwargs={"norm": self.kind},
-            )
-        return EstimatorSpec(
-            name="taylor.group",
-            kwargs={
-                "variant": self.taylor_variant,
-                "calibration_steps": self.calibration_steps,
-                "loss": self.loss,
-            },
-        )
-
-    def to_dict(self) -> dict:
-        return asdict(self)
-
-    @classmethod
-    def from_dict(cls, payload: dict) -> "ImportanceConfig":
-        return cls(**payload)
+WIDTH_GROUP_SCOPES = ("family", "global", "layer")
+WIDTH_GROUP_FAMILIES = ("attention", "mlp")
 
 
 @dataclass(frozen=True)
 class WidthGroupConfig:
-    pruning_ratio: float
+    """Policy for ``width.group`` (attention KV groups and MLP neurons).
+
+    Every choice here is a policy the user picks; the defaults are only defaults.
+    To decide unit by unit instead, use ``WidthGroupPruner.select_groups``.
+
+    * ``pruning_ratio``: fraction of units to remove. A float applies to both
+      families; ``{"attention": 0.1, "mlp": 0.3}`` sets them separately (a
+      missing family is not pruned). A mapping requires ``scope`` other than
+      ``"global"``.
+    * ``scope``: which units compete for removal. ``"family"`` (default) ranks
+      attention groups across all layers, and MLP neurons across all layers;
+      ``"global"`` ranks both families in one pool; ``"layer"`` prunes the same
+      fraction from every layer.
+    * ``attention_layers`` / ``mlp_layers``: restrict pruning to these layers
+      (``None`` = all, ``()`` = none).
+    * ``min_keep_per_layer``: units each layer keeps per family, in any scope.
+    * ``estimator``: how ``estimate()`` scores units; ignored when you pass
+      your own scores to ``select``.
+    """
+
+    pruning_ratio: float | dict[str, float]
     attention_layers: tuple[int, ...] | None = None
     mlp_layers: tuple[int, ...] | None = None
-    global_pruning: bool = False
+    scope: str = "family"
     min_keep_per_layer: int = 1
     estimator: EstimatorSpec = field(
         default_factory=lambda: EstimatorSpec("magnitude.group", {"norm": "l1"})
     )
     clone_model: bool = True
-    importance: ImportanceConfig | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
-        _validate_ratio("pruning_ratio", self.pruning_ratio)
+        ratio = self.pruning_ratio
+        if isinstance(ratio, dict):
+            unknown = set(ratio) - set(WIDTH_GROUP_FAMILIES)
+            if unknown:
+                raise ValueError(f"pruning_ratio keys must be in {WIDTH_GROUP_FAMILIES}, got {sorted(unknown)}.")
+            for family, value in ratio.items():
+                _validate_ratio(f"pruning_ratio[{family!r}]", float(value))
+            object.__setattr__(self, "pruning_ratio", {family: float(value) for family, value in ratio.items()})
+        else:
+            _validate_ratio("pruning_ratio", ratio)
+        if self.scope not in WIDTH_GROUP_SCOPES:
+            raise ValueError(f"scope must be one of {WIDTH_GROUP_SCOPES}, got {self.scope!r}.")
+        if self.scope == "global" and isinstance(self.pruning_ratio, dict):
+            raise ValueError("scope='global' ranks both families together, so it needs a single pruning_ratio.")
         object.__setattr__(self, "attention_layers", _normalize_layers(self.attention_layers))
         object.__setattr__(self, "mlp_layers", _normalize_layers(self.mlp_layers))
         if self.min_keep_per_layer < 0:
@@ -114,29 +94,31 @@ class WidthGroupConfig:
         estimator = self.estimator
         if isinstance(estimator, dict):
             estimator = EstimatorSpec.from_dict(estimator)
-        if self.importance is not None:
-            estimator = self.importance.to_estimator_spec(mode="group")
         object.__setattr__(self, "estimator", estimator)
 
+    def ratio_for(self, family: str) -> float:
+        if isinstance(self.pruning_ratio, dict):
+            return self.pruning_ratio.get(family, 0.0)
+        return self.pruning_ratio
+
     def to_dict(self) -> dict:
-        data = {
+        return {
             "pruning_ratio": self.pruning_ratio,
             "attention_layers": self.attention_layers,
             "mlp_layers": self.mlp_layers,
-            "global_pruning": self.global_pruning,
+            "scope": self.scope,
             "min_keep_per_layer": self.min_keep_per_layer,
             "estimator": self.estimator.to_dict(),
             "clone_model": self.clone_model,
         }
-        return data
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthGroupConfig":
+    def from_dict(cls, payload: dict) -> WidthGroupConfig:
         payload = dict(payload)
+        if "global_pruning" in payload:  # manifests written by carve-lm 0.1
+            payload.setdefault("scope", "global" if payload.pop("global_pruning") else "family")
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
-        if "importance" in payload:
-            payload["importance"] = ImportanceConfig.from_dict(payload["importance"])
         return cls(**payload)
 
 
@@ -148,7 +130,6 @@ class WidthChannelConfig:
         default_factory=lambda: EstimatorSpec("magnitude.channel", {"norm": "l1"})
     )
     clone_model: bool = True
-    importance: ImportanceConfig | None = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         _validate_ratio("pruning_ratio", self.pruning_ratio)
@@ -157,8 +138,6 @@ class WidthChannelConfig:
         estimator = self.estimator
         if isinstance(estimator, dict):
             estimator = EstimatorSpec.from_dict(estimator)
-        if self.importance is not None:
-            estimator = self.importance.to_estimator_spec(mode="channel")
         object.__setattr__(self, "estimator", estimator)
 
     def to_dict(self) -> dict:
@@ -170,30 +149,43 @@ class WidthChannelConfig:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "WidthChannelConfig":
+    def from_dict(cls, payload: dict) -> WidthChannelConfig:
         payload = dict(payload)
         if "estimator" in payload:
             payload["estimator"] = EstimatorSpec.from_dict(payload["estimator"])
-        if "importance" in payload:
-            payload["importance"] = ImportanceConfig.from_dict(payload["importance"])
         return cls(**payload)
+
+
+DEPTH_KEEP_STRATEGIES = frozenset({"importance", "prefix"})
 
 
 @dataclass(frozen=True)
 class DepthLayerConfig:
+    """Depth-pruning config: keep ``target_num_layers`` decoder layers.
+
+    ``keep_strategy``:
+
+    * ``"importance"`` (default) keeps the ``target_num_layers`` layers with the
+      highest importance scores (higher = more important), preserving their
+      original order. Scores must be passed to ``select``/``run``.
+    * ``"prefix"`` keeps the first ``target_num_layers`` layers.
+    """
+
     target_num_layers: int
-    keep_strategy: str = "prefix"
+    keep_strategy: str = "importance"
     clone_model: bool = True
 
     def __post_init__(self) -> None:
         if self.target_num_layers <= 0:
             raise ValueError("target_num_layers must be positive.")
-        if self.keep_strategy != "prefix":
-            raise ValueError("Only keep_strategy='prefix' is supported in v1.")
+        if self.keep_strategy not in DEPTH_KEEP_STRATEGIES:
+            raise ValueError(
+                f"keep_strategy must be one of {sorted(DEPTH_KEEP_STRATEGIES)}, got {self.keep_strategy!r}."
+            )
 
     def to_dict(self) -> dict:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "DepthLayerConfig":
+    def from_dict(cls, payload: dict) -> DepthLayerConfig:
         return cls(**payload)

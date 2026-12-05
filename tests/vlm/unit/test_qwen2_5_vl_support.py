@@ -13,9 +13,9 @@ from tests.vlm.fixtures.synthetic_vlm import (
 )
 from torch.utils.data import DataLoader
 
+from carve_lm._estimation.base import _BaseBlockPerplexityEstimator
 from carve_lm.vlm.components.language.adapters import get_model_adapter, registered_model_adapters
 from carve_lm.vlm.components.language.estimators import create_estimator as create_language_estimator
-from carve_lm.vlm.components.language.estimators._base import _BaseBlockPerplexityEstimator
 from carve_lm.vlm.components.language.pruners import (
     DepthLayerConfig,
     DepthLayerPruner,
@@ -242,7 +242,7 @@ def test_qwen2_5_vl_vision_depth_pruning_keeps_prefix_blocks():
     model = make_synthetic_qwen2_5_vl(vision_depth=3)
     pruner = VisionDepthLayerPruner(
         model,
-        VisionDepthLayerConfig(target_num_layers=1),
+        VisionDepthLayerConfig(target_num_layers=1, keep_strategy="prefix"),
         device="cpu",
         model_adapter="qwen2_5_vl",
     )
@@ -337,7 +337,7 @@ def test_qwen2_5_vl_vision_pruner_manifest_roundtrip(tmp_path: Path):
 
     save_dir = tmp_path / "vision"
     pruner.save_pruned(save_dir, result)
-    loaded = VisionWidthChannelPruner.load_pruned(save_dir, device="cpu")
+    loaded = VisionWidthChannelPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
     actual_logits = loaded.model(
         input_ids=torch.tensor([[1, 2, 3, 4]], dtype=torch.long),
         pixel_values=torch.arange(32, dtype=torch.float32).reshape(1, 4, 8),
@@ -370,7 +370,7 @@ def test_qwen2_5_vl_merger_pruner_manifest_roundtrip(tmp_path: Path):
 
     save_dir = tmp_path / "merger"
     pruner.save_pruned(save_dir, result)
-    loaded = MergerWidthPruner.load_pruned(save_dir, device="cpu")
+    loaded = MergerWidthPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
     actual_logits = loaded.model(
         input_ids=torch.tensor([[1, 2, 3, 4]], dtype=torch.long),
         pixel_values=torch.arange(32, dtype=torch.float32).reshape(1, 4, 8),
@@ -448,7 +448,7 @@ def test_structured_roundtrip_preserves_visual_state_and_uses_vlm_manifest(tmp_p
 
     save_dir = tmp_path / "vlm"
     pruner.save_pruned(save_dir, result)
-    loaded = WidthGroupPruner.load_pruned(save_dir, device="cpu")
+    loaded = WidthGroupPruner.load_pruned(save_dir, device="cpu", trusted_modules=("tests",))
 
     assert (save_dir / "vlm_pruner_manifest.json").exists()
     manifest = json.loads((save_dir / "vlm_pruner_manifest.json").read_text(encoding="utf-8"))
@@ -484,7 +484,7 @@ def test_vlm_config_mutators_cover_group_channel_and_depth_pruning():
     depth_model = make_synthetic_vlm(num_hidden_layers=2)
     depth_pruner = DepthLayerPruner(
         depth_model,
-        DepthLayerConfig(target_num_layers=1),
+        DepthLayerConfig(target_num_layers=1, keep_strategy="prefix"),
         device="cpu",
         model_adapter=adapter,
     )

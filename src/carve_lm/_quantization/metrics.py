@@ -45,6 +45,7 @@ def get_quantization_summary(model: nn.Module) -> dict[str, Any]:
                 "bits": module.bits,
                 "scheme": module.scheme.value,
                 "granularity": module.granularity.value,
+                "kernel": module.kernel,
             })
         elif isinstance(module, nn.Linear):
             total_linear += 1

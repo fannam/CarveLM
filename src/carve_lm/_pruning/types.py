@@ -22,7 +22,7 @@ class SliceSpec:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SliceSpec":
+    def from_dict(cls, payload: dict) -> SliceSpec:
         return cls(
             module_path=payload["module_path"],
             param_name=payload["param_name"],
@@ -56,7 +56,7 @@ class PruningGroup:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "PruningGroup":
+    def from_dict(cls, payload: dict) -> PruningGroup:
         return cls(
             group_id=payload["group_id"],
             family=payload["family"],
@@ -91,7 +91,7 @@ class LayerMetadata:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "LayerMetadata":
+    def from_dict(cls, payload: dict) -> LayerMetadata:
         return cls(**payload)
 
 
@@ -130,7 +130,7 @@ class DiscoveryContext:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "DiscoveryContext":
+    def from_dict(cls, payload: dict) -> DiscoveryContext:
         return cls(
             mode=payload["mode"],
             family_key=payload["family_key"],
@@ -167,7 +167,7 @@ class PruningPlan:
         }
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "PruningPlan":
+    def from_dict(cls, payload: dict) -> PruningPlan:
         return cls(
             mode=payload["mode"],
             selected_group_ids=tuple(payload["selected_group_ids"]),

@@ -1,107 +1,64 @@
 """
-Tri-level structured pruners for the language decoder inside a VLM.
+Tri-level structured pruners for the language decoder of multimodal models.
 
-Levels
-------
-* element  (Level 1) – neurons, embedding channels, attention heads, GQA groups
-* layer    (Level 2) – attention sublayer and MLP sublayer within a decoder block
-* block    (Level 3) – contiguous decoder blocks (depth pruning)
+Same pruners as :mod:`carve_lm.llm.pruners`; the structured pruners save
+their manifest as ``vlm_pruner_manifest.json``.
 """
 from __future__ import annotations
 
-import warnings
+from carve_lm._pruning import facade as _facade
+from carve_lm._pruning.config import DepthLayerConfig, EstimatorSpec, WidthChannelConfig, WidthGroupConfig
+from carve_lm._pruning.pruner_base import ComponentPruner, DepthBlockPruner
+from carve_lm._pruning.types import PruningResult
+from carve_lm._pruning.width import BaseElementPruningStrategy, WidthPruner
 
 from ..core import PRUNER_REGISTRY
-from ._engine.config import DepthLayerConfig, EstimatorSpec, ImportanceConfig, WidthChannelConfig, WidthGroupConfig
-from ._engine.types import PruningResult
-from .block import (
-    BlockPruner,
-    DepthBlockPruner,
-    DepthLayerPruner,
-    Llama3BlockPruner,
-    MistralBlockPruner,
-    Qwen2BlockPruner,
-)
-from .element import (
-    ElementPruner,
-    Llama3ElementPruner,
-    MistralElementPruner,
-    Qwen2ElementPruner,
-    WidthChannelPruner,
-    WidthGroupPruner,
-    WidthPruner,
-    available_element_pruning_strategies,
-)
-from .layer import (
-    ComponentPruner,
-    LayerPruner,
-    Llama3LayerPruner,
-    MistralLayerPruner,
-    Qwen2LayerPruner,
-)
-from .structured import StructuredBlockPruner, StructuredChannelPruner, StructuredLayerPruner
+
+MANIFEST_FILENAME = "vlm_pruner_manifest.json"
 
 
-def create_pruner(name: str, *args, **kwargs):
-    if PRUNER_REGISTRY.is_alias(name):
-        warnings.warn(
-            "Pruner '{}' is deprecated; use '{}' instead.".format(
-                name,
-                PRUNER_REGISTRY.canonical_name(name),
-            ),
-            DeprecationWarning,
-            stacklevel=2,
-        )
-    pruner_cls = PRUNER_REGISTRY.get(name)
-    return pruner_cls(*args, **kwargs)
+class WidthGroupPruner(_facade.WidthGroupPruner):
+    __doc__ = _facade.WidthGroupPruner.__doc__
+    _manifest_filename = MANIFEST_FILENAME
 
 
-def available_pruners(
-    prefix: str | None = None,
-    *,
-    include_aliases: bool = False,
-) -> tuple[str, ...]:
-    names = PRUNER_REGISTRY.names(include_aliases=include_aliases)
-    if prefix is None:
-        return names
-    return tuple(name for name in names if name.startswith(prefix))
+class WidthChannelPruner(_facade.WidthChannelPruner):
+    __doc__ = _facade.WidthChannelPruner.__doc__
+    _manifest_filename = MANIFEST_FILENAME
 
+
+class DepthLayerPruner(_facade.DepthLayerPruner):
+    __doc__ = _facade.DepthLayerPruner.__doc__
+    _manifest_filename = MANIFEST_FILENAME
+
+
+for _name, _cls in (
+    ("width", WidthPruner),
+    ("width.group", WidthGroupPruner),
+    ("width.channel", WidthChannelPruner),
+    ("component", ComponentPruner),
+    ("depth.block", DepthBlockPruner),
+    ("depth.layer", DepthLayerPruner),
+):
+    PRUNER_REGISTRY.register(_name, _cls)
+
+create_pruner = PRUNER_REGISTRY.create
+available_pruners = PRUNER_REGISTRY.names
 
 __all__ = [
-    # Config / result types
-    "EstimatorSpec",
-    "WidthGroupConfig",
-    "WidthChannelConfig",
-    "DepthLayerConfig",
-    "ImportanceConfig",
-    "PruningResult",
-    # Level 1 – element
-    "WidthPruner",
-    "WidthGroupPruner",
-    "WidthChannelPruner",
-    # Level 2 – layer
+    "BaseElementPruningStrategy",
     "ComponentPruner",
-    # Level 3 – block
     "DepthBlockPruner",
+    "DepthLayerConfig",
     "DepthLayerPruner",
-    # Backward-compat aliases
-    "ElementPruner",
-    "LayerPruner",
-    "BlockPruner",
-    "Llama3ElementPruner",
-    "Qwen2ElementPruner",
-    "MistralElementPruner",
-    "Llama3LayerPruner",
-    "Qwen2LayerPruner",
-    "MistralLayerPruner",
-    "Llama3BlockPruner",
-    "Qwen2BlockPruner",
-    "MistralBlockPruner",
-    "StructuredBlockPruner",
-    "StructuredChannelPruner",
-    "StructuredLayerPruner",
-    "available_element_pruning_strategies",
-    # Factory helpers
+    "EstimatorSpec",
+    "MANIFEST_FILENAME",
+    "PruningResult",
+    "WidthChannelConfig",
+    "WidthChannelPruner",
+    "WidthGroupConfig",
+    "WidthGroupPruner",
+    "WidthPruner",
     "available_pruners",
     "create_pruner",
 ]

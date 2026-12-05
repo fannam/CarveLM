@@ -24,7 +24,7 @@ pip install -e ".[notebooks]"  # jupyter
 
 | Module | Description |
 |--------|-------------|
-| `carve_lm.llm.adapters` | LLM adapter contracts and registry. Concrete adapters: `LlamaModelAdapter`, `Qwen2ModelAdapter`, `Qwen3ModelAdapter` (when available), `MistralModelAdapter`, `GenericDecoderModelAdapter`. |
+| `carve_lm.llm.adapters` | LLM adapter contracts and registry. Concrete adapters: `LlamaModelAdapter`, `Qwen2ModelAdapter`, `Qwen3ModelAdapter`, `MistralModelAdapter`, `GenericDecoderModelAdapter`. |
 | `carve_lm.llm.core` | LLM registries (`ESTIMATOR_REGISTRY`, `PRUNER_REGISTRY`), identity pass-through layers, and scoring helpers. |
 | `carve_lm.llm.estimators` | **Tri-level** LLM importance estimators. Factory: `create_estimator`. |
 | `carve_lm.llm.pruners` | **Tri-level** LLM structured pruners. Config types and `create_pruner` factory. |
@@ -51,14 +51,18 @@ model-agnostic cores:
 
 | Shared core | What it holds | How a domain plugs in |
 |-------------|---------------|-----------------------|
-| `carve_lm._pruning` | The whole structured-pruning engine — discovery, importance selection, executors, manifest/persistence, the width pruner, and the element pruning strategies. | Each domain re-exports the engine and injects its own **adapter resolver**, **estimator factory**, **strategy registry**, and **manifest filename** through class-level hooks. |
-| `carve_lm._quantization` | Model quantization engine — pure PyTorch INT8/INT4 packed layers (`QuantizedLinear`), RTN, SmoothQuant (W8A8), GPTQ, and quantization manifests. | LLM and VLM namespaces re-export quantizers with domain-appropriate module defaults and component filtering. |
+| `carve_lm._adapters` | Every decoder adapter (Llama, Qwen2/3, Mistral, the language decoder of Qwen2.5-VL/Qwen3-VL, and the generic `decoder_layout` fallback) in one registry. | `llm.adapters` and `vlm.components.language.adapters` re-export it; `resolve_model_adapter` works for either kind of model. |
+| `carve_lm._estimation` | All decoder importance estimators and their registry. | Re-exported unchanged by `llm.estimators` and `vlm.components.language.estimators`. |
+| `carve_lm._pruning` | The structured-pruning engine — discovery, selection, executors, manifest/persistence, the width/component/depth pruners, and the element pruning strategies. | Both domains register the same pruners; the VLM-language structured pruners only change the manifest filename. |
+| `carve_lm._core` | `Registry`, `AdapterRegistry`, identity pass-through layers, and scoring helpers. | Used by every namespace, including the vision and merger components. |
+| `carve_lm._quantization` | Model quantization engine — INT8/INT4 packed layers (`QuantizedLinear`), RTN, SmoothQuant (W8A8), GPTQ, AWQ, and quantization manifests. | LLM and VLM namespaces re-export quantizers with domain-appropriate module defaults and component filtering. |
 | `carve_lm._distillation` | The knowledge-distillation core — logits, hybrid feature, hybrid-OT distillers, and batch/loss helpers. | Each domain re-exports the distillers; only the multimodal data collator (`data.py`) stays domain-specific. |
 | `carve_lm._finetuning` | Training core — supervised fine-tuning and PEFT LoRA adapter training. | LLM and VLM namespaces re-export the same trainers. |
 
-The upshot: pruning, knowledge-distillation, and supervised fine-tuning logic
-live in exactly one place, so a fix or feature reaches LLM and VLM at once. A model family is supported by writing
-an **adapter** (see below) — never by copying the engine. The batch helpers are
+The upshot: adapters, estimation, pruning, knowledge-distillation, and
+supervised fine-tuning logic live in exactly one place, so a fix or feature
+reaches LLM and VLM at once. A model family is supported by writing an
+**adapter** (see below) — never by copying the engine. The batch helpers are
 written for the general (multimodal) case and degrade gracefully to plain
 text-only models, so the same code path serves both.
 
@@ -135,6 +139,17 @@ reloaded = load_quantized("artifacts/llama_int4", base_model=model)
 
 For multimodal models, `carve_lm.vlm.quantization.quantize_vlm` supports component-level selection (`language`, `vision`, `merger`).
 
+### What quantization does and does not speed up
+
+Quantized layers are `QuantizedLinear` modules. Each reports the kernel it runs
+(`layer.kernel`, also listed by `get_quantization_summary`):
+
+| Format | Kernel | Effect |
+|--------|--------|--------|
+| Symmetric W8A8 (`bits=8, act_bits=8`), per-channel or per-tensor, CUDA, feature sizes divisible by 8 (SmoothQuant's default) | `int8_mm`: real INT8 matmul via `torch._int_mm` | Smaller weights. **Faster only under `torch.compile`**: on an RTX 5070, a 4096×4096 layer ran 2.5–2.7× faster than fp16 at 256+ tokens per batch. In eager mode the activation-quantize passes cancel the gain (about fp16 speed). |
+| Everything else: weight-only INT8/INT4 (RTN, GPTQ, AWQ), per-group scales, asymmetric, CPU | `simulated`: dequantize the weight, then a float matmul | Smaller checkpoints and lower weight memory, **but slower than the original model**: every forward dequantizes the weight. Use it to measure quantized accuracy, or export to a dedicated inference engine for speed. `set_dequantized_cache(model)` keeps one float copy per layer, which recovers fp speed for repeated evaluation at the cost of the memory saving. |
+
+
 ## Tri-level Framework
 
 Pruning operates at three independent levels:
@@ -164,6 +179,13 @@ Notes on estimator meaning:
   `dataloader` and scores channels/heads by activation magnitude.
 - **`magnitude.*`** — data-free; scores from weight norms (`l1`/`l2`).
 - **`taylor.group`** — first/second-order salience from causal-LM loss gradients
+
+> **Choosing a width estimator.** `width.group` defaults to the data-free `magnitude.group`. On a real
+> checkpoint (SmolLM2-135M, 25% of MLP neurons removed, no recovery training) it raised perplexity from
+> 9.4 to about 45,000, worse than random selection (about 30). Weight norms barely track a neuron's actual
+> contribution there. `taylor.group` (needs `labels` in the calibration batches) gave 15.6. Prefer it, or
+> `activation.element` scores, whenever you have calibration data. `tests/slow/` (`pytest -m slow`)
+> reproduces these numbers.
   (decoder-side only, where a task loss exists).
 - **`random.*`** — reproducible random baseline for measuring how much a real
   estimator actually buys you.
@@ -273,6 +295,35 @@ Structured MLP groups are always coupled:
 
 - one `gate_proj` row + one `up_proj` row + one `down_proj` column
 
+### You decide what gets pruned
+
+Every pruning decision can be made by you. The library's choices are defaults
+and recommendations, never the only path. Each step of a structured pruner
+(`discover → estimate → select → apply`) can be replaced:
+
+| Step | Library default | Your choice |
+|------|-----------------|-------------|
+| Score units | `estimate()` with `config.estimator` | Any registered estimator via `EstimatorSpec`, or pass your own `{group_id: score}` to `select(scores)` (higher = keep) |
+| Turn scores into a selection | `select()` with the config policy | Policy options: `pruning_ratio` (a float, or `{"attention": .., "mlp": ..}`), `scope="family"`/`"global"`/`"layer"`, `attention_layers`/`mlp_layers`, `min_keep_per_layer`, `round_to`, `keep_strategy` |
+| Decide unit by unit | none | `select_groups(keep=[...])` or `select_groups(prune=[...])`, using ids listed by `discover()` (layer indices for depth). Any schedule you compute (per-layer ratios, hand-picked layers, a custom criterion) becomes a plan. |
+| Apply | `apply(plan)` | Any plan. Explicit plans save and reload through the manifest like any other. |
+
+```python
+pruner = WidthGroupPruner(model, WidthGroupConfig(pruning_ratio=0.0))
+context = pruner.discover()
+# e.g. your own non-uniform schedule: drop 40% of MLP neurons in the last 8 layers only
+plan = pruner.select_groups(prune=my_choice_of_group_ids)
+result = pruner.apply(plan)
+
+DepthLayerPruner(model, DepthLayerConfig(target_num_layers=1)).select_groups(keep=[0, 3, 5])
+DepthBlockPruner(model).prune_layers([10, 11, 12, 13])          # any layers, contiguous or not
+ComponentPruner(model).prune_layers(attention=[4], mlp=[7, 9])  # identity-replace sublayers
+```
+
+The VLM vision/merger pruners (`width.channel`, `width`, `width.bridge`,
+vision `depth.layer`) offer the same `select_groups`. The element-level
+`WidthPruner` methods already take your scores and targets directly.
+
 ## Reloading Pruned Models
 
 There are two persistence paths, matching the two ways a model can be pruned:
@@ -321,8 +372,7 @@ apply_component_pruning_from_config(model, model_adapter="qwen2_5_vl")
 
 Post-pruning supervised fine-tuning and knowledge-distillation scripts live under `scripts/recovery/`:
 
-- `finetune_llama.py` — SFT fine-tuning for Llama models
-- `finetune_qwen.py` — SFT fine-tuning for Qwen models
+- `finetune.py --preset {llama,qwen}` — recovery fine-tuning on WikiText (any setting can be overridden; W&B logging only when `WANDB_API_KEY` is set)
 - `supervised_finetune_accelerate.py` — supervised fine-tuning with Accelerate
 
 ## Development

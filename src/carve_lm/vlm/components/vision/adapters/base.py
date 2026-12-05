@@ -5,7 +5,7 @@ from typing import Any
 
 import torch.nn as nn
 
-from ...language.adapters import object_path
+from carve_lm._adapters import object_path
 
 
 @dataclass(frozen=True)
@@ -63,14 +63,14 @@ class BaseVisionAdapter:
             self.get_attention_projections(block)
             self.get_mlp_projections(block)
             getattr(visual, "merger", None)
-        except Exception:
+        except (AttributeError, IndexError, TypeError):
             return False
         return True
 
     def ensure_supported(self, model: nn.Module) -> None:
         if not self.matches(model):
             raise TypeError(
-                "Model must match the vision adapter contract for '{}'.".format(self.name)
+                f"Model must match the vision adapter contract for '{self.name}'."
             )
 
     def get_visual_model(self, model: nn.Module) -> nn.Module:
@@ -94,6 +94,42 @@ class BaseVisionAdapter:
         if patch_embed is None:
             raise AttributeError("Visual model does not expose patch_embed.")
         patch_embed.proj = projection
+
+    def get_position_embedding(self, model: nn.Module) -> nn.Embedding | None:
+        """Learned absolute position embedding over the hidden width (Qwen3-VL), if any."""
+        return getattr(self.get_visual_model(model), "pos_embed", None)
+
+    def patch_patch_embed_width(self, model: nn.Module, hidden_size: int) -> None:
+        """HF patch embeddings reshape with ``view(-1, embed_dim)``; keep it in sync."""
+        patch_embed = getattr(self.get_visual_model(model), "patch_embed", None)
+        if patch_embed is not None and hasattr(patch_embed, "embed_dim"):
+            patch_embed.embed_dim = int(hidden_size)
+
+    def get_rotary_embedding(self, model: nn.Module) -> nn.Module | None:
+        """The vision rotary embedding (a module with an ``inv_freq`` buffer), if any."""
+        rotary = getattr(self.get_visual_model(model), "rotary_pos_emb", None)
+        return rotary if rotary is not None and hasattr(rotary, "inv_freq") else None
+
+    def rotary_channel_groups(self, model: nn.Module, head_dim: int) -> list[tuple[int, ...]] | None:
+        """Channels of one head that share a rotary frequency, by frequency index.
+
+        Pruning must keep or drop each group whole, or the remaining channels
+        rotate with the wrong angle. Qwen vision towers apply 2D RoPE: the first
+        half of a head is split into row and column frequencies (``head_dim / 4``
+        each, same frequency table), and ``rotate_half`` pairs channel ``c`` with
+        ``c + head_dim / 2``. So frequency ``f`` owns channels
+        ``(f, f + q, f + 2q, f + 3q)`` with ``q = head_dim / 4``. Returns ``None``
+        when the tower has no rotary embedding (every channel is independent).
+        """
+        rotary = self.get_rotary_embedding(model)
+        if rotary is None:
+            return None
+        quarter = head_dim // 4
+        if head_dim % 4 or rotary.inv_freq.numel() != quarter:
+            raise ValueError(
+                f"Unsupported vision rotary layout: head_dim={head_dim}, {rotary.inv_freq.numel()} frequencies."
+            )
+        return [tuple(f + k * quarter for k in range(4)) for f in range(quarter)]
 
     def get_norm1(self, block: nn.Module) -> nn.Module:
         return block.norm1
@@ -186,7 +222,7 @@ class BaseVisionAdapter:
         for name, candidate in model.named_modules():
             if candidate is module:
                 return name
-        raise KeyError("Unable to resolve module path for {}.".format(type(module).__name__))
+        raise KeyError(f"Unable to resolve module path for {type(module).__name__}.")
 
     def model_class_path(self, model: nn.Module) -> str:
         self.ensure_supported(model)
@@ -207,7 +243,7 @@ class BaseVisionAdapter:
                 for key, value in vars(config).items()
                 if not key.startswith("_")
             }
-        raise TypeError("Unsupported config type {}.".format(type(config).__name__))
+        raise TypeError(f"Unsupported config type {type(config).__name__}.")
 
     def patch_attention_metadata(
         self,

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import torch
 
-from ...language.pruners._engine.types import (
+from carve_lm._pruning.selection import ExplicitSelectionMixin
+from carve_lm._pruning.types import (
     DiscoveryContext,
     LayerMetadata,
     PruningGroup,
@@ -10,6 +11,7 @@ from ...language.pruners._engine.types import (
     PruningResult,
     SliceSpec,
 )
+
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
 from ._utils import append_pruning_history, clone_or_share, slice_linear, sorted_topk_indices
@@ -18,7 +20,7 @@ from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
 
 @PRUNER_REGISTRY.register("width")
-class WidthPruner:
+class WidthPruner(ExplicitSelectionMixin):
     config_cls = WidthConfig
     canonical_name = "width"
     legacy_mode = "intermediate"
@@ -88,7 +90,7 @@ class WidthPruner:
                 )
             groups.append(
                 PruningGroup(
-                    group_id="merger.intermediate.{}".format(channel_idx),
+                    group_id=f"merger.intermediate.{channel_idx}",
                     family="intermediate",
                     layer_idx=None,
                     local_idx=channel_idx,
@@ -139,9 +141,7 @@ class WidthPruner:
         estimate_intermediate = getattr(estimator, "estimate_intermediate_channels", None)
         if estimate_intermediate is None:
             raise TypeError(
-                "Estimator '{}' does not expose estimate_intermediate_channels().".format(
-                    self.config.estimator.name
-                )
+                f"Estimator '{self.config.estimator.name}' does not expose estimate_intermediate_channels()."
             )
         if dataloader is None:
             scores = estimate_intermediate(**self.config.estimator.kwargs)
@@ -157,7 +157,7 @@ class WidthPruner:
     def select(self, scores: dict[str, float] | None = None) -> PruningPlan:
         if self.config is None:
             raise ValueError("A WidthConfig is required for structured select().")
-        scores = scores or self._last_scores
+        scores = self._last_scores if scores is None else scores
         if scores is None:
             raise ValueError("scores must be provided or estimated first.")
         if self._last_context is None:
@@ -173,29 +173,36 @@ class WidthPruner:
             context.groups,
             key=lambda group: (-scores.get(group.group_id, 0.0), group.group_id),
         )
-        selected_groups = sorted(ranked[:keep_count], key=lambda group: group.local_idx)
-        selected_ids = tuple(group.group_id for group in selected_groups)
-        selected_id_set = set(selected_ids)
-        pruned_ids = tuple(group.group_id for group in context.groups if group.group_id not in selected_id_set)
-        selected_indices = [group.local_idx for group in selected_groups]
-        self._last_plan = PruningPlan(
+        selected_ids = [group.group_id for group in ranked[:keep_count]]
+        self._last_plan = self._plan_from_selected(selected_ids, scores, {"selection": "policy"})
+        return self._last_plan
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        context = self._last_context
+        selected_set = set(selected_ids)
+        selected_groups = sorted(
+            (group for group in context.groups if group.group_id in selected_set), key=lambda group: group.local_idx
+        )
+        if not selected_groups:
+            raise ValueError("Merger pruning must keep at least one intermediate channel.")
+        return PruningPlan(
             mode="intermediate",
-            selected_group_ids=selected_ids,
-            pruned_group_ids=pruned_ids,
+            selected_group_ids=tuple(group.group_id for group in selected_groups),
+            pruned_group_ids=tuple(group.group_id for group in context.groups if group.group_id not in selected_set),
             scores={group.group_id: float(scores.get(group.group_id, 0.0)) for group in context.groups},
             metadata={
-                "target_num_channels": keep_count,
-                "selected_intermediate_indices": selected_indices,
+                **metadata,
+                "target_num_channels": len(selected_groups),
+                "selected_intermediate_indices": [group.local_idx for group in selected_groups],
             },
         )
-        return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self.config is None:
             raise ValueError("A WidthConfig is required for structured apply().")
         if self._last_context is None:
             self.discover()
-        plan = plan or self._last_plan
+        plan = self._last_plan if plan is None else plan
         if plan is None:
             raise ValueError("plan must be provided or selected first.")
 
@@ -228,14 +235,15 @@ class WidthPruner:
         return self.apply()
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result)
 
     @classmethod
-    def load_pruned(cls, output_dir, device: str | None = None, dtype=None) -> PruningResult:
-        return load_pruned_result(cls, output_dir, device=device, dtype=dtype)
+    def load_pruned(cls, output_dir, device: str | None = None, dtype=None, *, trusted_modules=()) -> PruningResult:
+        """Reload a saved pruning result; see ``carve_lm._pruning.manifest.load_pruned_result``."""
+        return load_pruned_result(cls, output_dir, device=device, dtype=dtype, trusted_modules=trusted_modules)
 
     def _apply_intermediate_indices(self, keep_indices: list[int], *, clone_model: bool):
         pruned_model = clone_or_share(self.model, clone_model).to(self.device)

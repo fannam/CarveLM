@@ -1,11 +1,8 @@
 from __future__ import annotations
 
-from ..base import BaseVisionAdapter, VisionMLPProjectionBundle
+from transformers import Qwen3VLForConditionalGeneration
 
-try:
-    from transformers import Qwen3VLForConditionalGeneration
-except ImportError:
-    Qwen3VLForConditionalGeneration = None
+from ..base import BaseVisionAdapter, VisionMLPProjectionBundle
 
 
 class Qwen3VLVisionAdapter(BaseVisionAdapter):

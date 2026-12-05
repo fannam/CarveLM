@@ -27,7 +27,7 @@ from .methods.gptq import GPTQQuantizer
 from .methods.rtn import RTNQuantizer
 from .methods.smoothquant import SmoothQuantQuantizer
 from .metrics import get_model_size_mb, get_quantization_summary
-from .modules import QuantizedLinear
+from .modules import QuantizedLinear, set_dequantized_cache
 from .quantizer import AutoQuantizer, QuantizationResult
 
 __all__ = [
@@ -44,6 +44,7 @@ __all__ = [
     "QuantScheme",
     "QuantizationResult",
     "QuantizedLinear",
+    "set_dequantized_cache",
     "RTNQuantizer",
     "SmoothQuantConfig",
     "SmoothQuantQuantizer",

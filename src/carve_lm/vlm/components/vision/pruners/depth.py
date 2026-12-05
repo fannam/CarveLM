@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from ...language.pruners._engine.types import DiscoveryContext, LayerMetadata, PruningPlan, PruningResult
+from carve_lm._pruning.executors import (
+    build_layerwise_plan,
+    kept_layer_indices_from_plan,
+    layerwise_plan_from_selected,
+)
+from carve_lm._pruning.selection import ExplicitSelectionMixin
+from carve_lm._pruning.types import DiscoveryContext, LayerMetadata, PruningPlan, PruningResult
+
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
 from ._utils import append_pruning_history, clone_or_share
@@ -9,7 +16,7 @@ from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
 
 @PRUNER_REGISTRY.register("depth.layer")
-class DepthLayerPruner:
+class DepthLayerPruner(ExplicitSelectionMixin):
     config_cls = DepthLayerConfig
     canonical_name = "depth.layer"
     legacy_mode = "layer"
@@ -25,7 +32,8 @@ class DepthLayerPruner:
         self.device = device
         self.adapter = resolve_model_adapter(model, model_adapter)
         self.config = config or DepthLayerConfig(
-            target_num_layers=len(self.adapter.get_blocks(model))
+            target_num_layers=len(self.adapter.get_blocks(model)),
+            keep_strategy="prefix",
         )
         self._last_context: DiscoveryContext | None = None
         self._last_plan: PruningPlan | None = None
@@ -65,43 +73,46 @@ class DepthLayerPruner:
         )
         return self._last_context
 
-    def select(self) -> PruningPlan:
+    def select(self, layer_scores=None) -> PruningPlan:
+        """Choose which vision blocks to keep; see ``DepthLayerConfig.keep_strategy``."""
         if self._last_context is None:
             self.discover()
-        num_layers = len(self.adapter.get_blocks(self.model))
-        target_num_layers = self.config.target_num_layers
-        if target_num_layers > num_layers:
-            raise ValueError(
-                "target_num_layers={} exceeds the model depth {}.".format(
-                    target_num_layers,
-                    num_layers,
-                )
-            )
-
-        selected_layer_indices = tuple(range(target_num_layers))
-        pruned_layer_indices = tuple(range(target_num_layers, num_layers))
-        self._last_plan = PruningPlan(
-            mode="layer",
-            selected_group_ids=tuple("vision.layer.{}".format(index) for index in selected_layer_indices),
-            pruned_group_ids=tuple("vision.layer.{}".format(index) for index in pruned_layer_indices),
-            scores={},
-            metadata={
-                "target_num_layers": target_num_layers,
-                "selected_layer_indices": list(selected_layer_indices),
-                "pruned_layer_indices": list(pruned_layer_indices),
-            },
+        self._last_plan = build_layerwise_plan(
+            self.model,
+            self.adapter,
+            self.config,
+            layer_scores,
+            group_prefix="vision.layer",
+            num_layers=len(self.adapter.get_blocks(self.model)),
         )
         return self._last_plan
+
+    def _num_layers(self) -> int:
+        return len(self.adapter.get_blocks(self.model))
+
+    def _candidate_group_ids(self) -> tuple[str, ...]:
+        return tuple(f"vision.layer.{idx}" for idx in range(self._num_layers()))
+
+    def _normalize_group_id(self, group_id) -> str:
+        return f"vision.layer.{group_id}" if isinstance(group_id, int) else str(group_id)
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        indices = [int(group_id.rsplit(".", 1)[1]) for group_id in selected_ids]
+        layer_scores = {int(key.rsplit(".", 1)[1]): value for key, value in scores.items()} if scores else None
+        return layerwise_plan_from_selected(
+            self._num_layers(), indices, layer_scores, group_prefix="vision.layer", metadata=metadata
+        )
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:
             self.discover()
-        plan = plan or self._last_plan or self.select()
+        if plan is None:
+            plan = self._last_plan if self._last_plan is not None else self.select()
         pruned_model = clone_or_share(self.model, self.config.clone_model).to(self.device)
         blocks = self.adapter.get_blocks(pruned_model)
-        keep_count = int(plan.metadata["target_num_layers"])
-        self.adapter.set_blocks(pruned_model, blocks[:keep_count])
-        self.adapter.patch_num_hidden_layers(pruned_model, keep_count)
+        keep_indices = kept_layer_indices_from_plan(plan)
+        self.adapter.set_blocks(pruned_model, [blocks[idx] for idx in keep_indices])
+        self.adapter.patch_num_hidden_layers(pruned_model, len(keep_indices))
         append_pruning_history(pruned_model, plan)
         result = PruningResult(
             model=pruned_model,
@@ -120,20 +131,21 @@ class DepthLayerPruner:
         self._last_result = result
         return result
 
-    def run(self) -> PruningResult:
+    def run(self, layer_scores=None) -> PruningResult:
         self.discover()
-        self.select()
+        self.select(layer_scores)
         return self.apply()
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result)
 
     @classmethod
-    def load_pruned(cls, output_dir, device: str | None = None, dtype=None) -> PruningResult:
-        return load_pruned_result(cls, output_dir, device=device, dtype=dtype)
+    def load_pruned(cls, output_dir, device: str | None = None, dtype=None, *, trusted_modules=()) -> PruningResult:
+        """Reload a saved pruning result; see ``carve_lm._pruning.manifest.load_pruned_result``."""
+        return load_pruned_result(cls, output_dir, device=device, dtype=dtype, trusted_modules=trusted_modules)
 
 
 __all__ = ["DepthLayerPruner"]

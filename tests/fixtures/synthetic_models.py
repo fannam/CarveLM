@@ -19,7 +19,7 @@ class SyntheticConfig:
     tie_word_embeddings: bool = False
 
     @classmethod
-    def from_dict(cls, payload: dict) -> "SyntheticConfig":
+    def from_dict(cls, payload: dict) -> SyntheticConfig:
         return cls(**payload)
 
     def to_dict(self) -> dict:

@@ -2,20 +2,26 @@ from __future__ import annotations
 
 import torch
 
-from ...language.adapters import resolve_model_adapter as resolve_language_adapter
-from ...language.pruners._engine.discovery import discover_channelwise
-from ...language.pruners._engine.estimation import estimate_scores as estimate_language_scores
-from ...language.pruners._engine.executors import apply_channelwise_plan, select_channelwise_plan
-from ...language.pruners._engine.types import DiscoveryContext, PruningPlan, PruningResult
+from carve_lm._adapters import resolve_model_adapter as resolve_language_adapter
+from carve_lm._pruning.discovery import discover_channelwise
+from carve_lm._pruning.estimation import estimate_scores as estimate_language_scores
+from carve_lm._pruning.executors import (
+    apply_channelwise_plan,
+    channelwise_plan_from_selected,
+    select_channelwise_plan,
+)
+from carve_lm._pruning.selection import ExplicitSelectionMixin
+from carve_lm._pruning.types import DiscoveryContext, PruningPlan, PruningResult
+
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
-from ._utils import append_pruning_history, slice_linear
+from ._utils import append_pruning_history
 from .config import BridgeChannelConfig
 from .manifest import build_manifest, load_pruned_result, save_pruned_result
 
 
 @PRUNER_REGISTRY.register("width.bridge")
-class BridgeChannelPruner:
+class BridgeChannelPruner(ExplicitSelectionMixin):
     config_cls = BridgeChannelConfig
     canonical_name = "width.bridge"
     legacy_mode = "bridge"
@@ -108,7 +114,7 @@ class BridgeChannelPruner:
         return combined_scores
 
     def select(self, scores: dict[str, float] | None = None) -> PruningPlan:
-        scores = scores or self._last_scores
+        scores = self._last_scores if scores is None else scores
         if scores is None:
             raise ValueError("scores must be provided or estimated first.")
         if self._last_context is None:
@@ -129,7 +135,14 @@ class BridgeChannelPruner:
             metadata=dict(self._last_context.metadata),
         )
         plan = select_channelwise_plan(language_context, scores, self.config)
-        self._last_plan = PruningPlan(
+        self._last_plan = self._bridge_plan(plan)
+        return self._last_plan
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        return self._bridge_plan(channelwise_plan_from_selected(self._last_context, selected_ids, scores, metadata))
+
+    def _bridge_plan(self, plan: PruningPlan) -> PruningPlan:
+        return PruningPlan(
             mode="bridge",
             selected_group_ids=plan.selected_group_ids,
             pruned_group_ids=plan.pruned_group_ids,
@@ -140,12 +153,11 @@ class BridgeChannelPruner:
                 "merger_adapter_name": self.adapter.name,
             },
         )
-        return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
         if self._last_context is None:
             self.discover()
-        plan = plan or self._last_plan
+        plan = self._last_plan if plan is None else plan
         if plan is None:
             raise ValueError("plan must be provided or selected first.")
 
@@ -177,7 +189,7 @@ class BridgeChannelPruner:
             language_plan,
             self.config,
         )
-        self._slice_merger_output(pruned_model, plan.metadata["selected_residual_indices"])
+        # apply_channelwise_plan also trims the merger outputs (adapter.slice_hidden_inputs).
         append_pruning_history(pruned_model, plan)
         result = PruningResult(
             model=pruned_model,
@@ -203,14 +215,15 @@ class BridgeChannelPruner:
         return self.apply()
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result)
 
     @classmethod
-    def load_pruned(cls, output_dir, device: str | None = None, dtype=None) -> PruningResult:
-        return load_pruned_result(cls, output_dir, device=device, dtype=dtype)
+    def load_pruned(cls, output_dir, device: str | None = None, dtype=None, *, trusted_modules=()) -> PruningResult:
+        """Reload a saved pruning result; see ``carve_lm._pruning.manifest.load_pruned_result``."""
+        return load_pruned_result(cls, output_dir, device=device, dtype=dtype, trusted_modules=trusted_modules)
 
     def _estimate_merger_output_scores(self, dataloader=None) -> torch.Tensor:
         from ..estimators import create_estimator
@@ -224,9 +237,7 @@ class BridgeChannelPruner:
         estimate_output = getattr(estimator, "estimate_output_channels", None)
         if estimate_output is None:
             raise TypeError(
-                "Estimator '{}' does not expose estimate_output_channels().".format(
-                    self.config.merger_estimator.name
-                )
+                f"Estimator '{self.config.merger_estimator.name}' does not expose estimate_output_channels()."
             )
         if dataloader is None:
             scores = estimate_output(**self.config.merger_estimator.kwargs)
@@ -238,16 +249,5 @@ class BridgeChannelPruner:
         if tensor.ndim != 1:
             raise ValueError("Merger output scores must resolve to a 1D tensor.")
         return tensor
-
-    def _slice_merger_output(self, model, selected_residual_indices: list[int]) -> None:
-        for merger in self.adapter.get_mergers(model):
-            fc2 = self.adapter.get_projections(merger).fc2
-            self.adapter.set_projection(
-                merger,
-                "fc2",
-                slice_linear(fc2, out_indices=list(selected_residual_indices), in_indices=None),
-            )
-        self.adapter.patch_output_hidden_size(model, len(selected_residual_indices))
-
 
 __all__ = ["BridgeChannelPruner"]

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Iterable
+from collections.abc import Iterable
 
 from ._protocol import ModelAdapter as BaseModelAdapter
 from .types import DiscoveryContext, LayerMetadata, PruningGroup, SliceSpec
@@ -42,7 +42,7 @@ def discover_blockwise(model, adapter: BaseModelAdapter, example_batch=None) -> 
             )
             groups.append(
                 PruningGroup(
-                    group_id="attention.layer{}.group{}".format(metadata.layer_idx, group_idx),
+                    group_id=f"attention.layer{metadata.layer_idx}.group{group_idx}",
                     family="attention",
                     layer_idx=metadata.layer_idx,
                     local_idx=group_idx,
@@ -89,7 +89,7 @@ def discover_blockwise(model, adapter: BaseModelAdapter, example_batch=None) -> 
         for neuron_idx in range(metadata.intermediate_size):
             groups.append(
                 PruningGroup(
-                    group_id="mlp.layer{}.neuron{}".format(metadata.layer_idx, neuron_idx),
+                    group_id=f"mlp.layer{metadata.layer_idx}.neuron{neuron_idx}",
                     family="mlp",
                     layer_idx=metadata.layer_idx,
                     local_idx=neuron_idx,
@@ -152,206 +152,19 @@ def discover_channelwise(model, adapter: BaseModelAdapter, example_batch=None) -
     for metadata in layer_metadata[1:]:
         if metadata.hidden_size != first.hidden_size:
             raise ValueError("Channel-wise pruning requires a uniform hidden size across layers.")
-        if metadata.head_dim != first.head_dim:
-            raise ValueError("Channel-wise pruning requires a uniform head_dim across layers.")
-        if metadata.num_attention_heads != first.num_attention_heads:
-            raise ValueError(
-                "Channel-wise pruning requires a uniform num_attention_heads across layers."
-            )
-        if metadata.num_key_value_heads != first.num_key_value_heads:
-            raise ValueError(
-                "Channel-wise pruning requires a uniform num_key_value_heads across layers."
-            )
 
-    embed_tokens = adapter.get_embed_tokens(model)
-    final_norm = adapter.get_final_norm(model)
-    lm_head = adapter.get_lm_head(model)
-    head_dim = first.head_dim
-    if adapter.uses_hidden_stream_channel_pruning(model):
-        return _discover_hidden_stream_channelwise(
-            model,
-            adapter,
-            layer_metadata,
-            first,
-            embed_tokens,
-            final_norm,
-            lm_head,
-        )
-
-    groups: list[PruningGroup] = []
-    for channel_idx in range(head_dim):
-        residual_indices = tuple(
-            head_idx * first.head_dim + channel_idx
-            for head_idx in range(first.num_attention_heads)
-        )
-        kv_indices = tuple(
-            group_idx * first.head_dim + channel_idx
-            for group_idx in range(first.num_key_value_heads)
-        )
-
-        dependent_slices = [
-            SliceSpec(
-                module_path=adapter.module_path(model, embed_tokens),
-                param_name="weight",
-                axis=1,
-                indices=residual_indices,
-                role="embed_tokens_in",
-            ),
-            SliceSpec(
-                module_path=adapter.module_path(model, final_norm),
-                param_name="weight",
-                axis=0,
-                indices=residual_indices,
-                role="final_norm",
-            ),
-        ]
-
-        if lm_head is not None and hasattr(lm_head, "weight"):
-            dependent_slices.append(
-                SliceSpec(
-                    module_path=adapter.module_path(model, lm_head),
-                    param_name="weight",
-                    axis=1,
-                    indices=residual_indices,
-                    role="lm_head_in",
-                )
-            )
-
-        for metadata in layer_metadata:
-            handles = adapter.get_layer_handles(model, metadata.layer_idx)
-            dependent_slices.extend(
-                (
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.input_layernorm),
-                        param_name="weight",
-                        axis=0,
-                        indices=residual_indices,
-                        role="input_norm",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.post_attention_layernorm),
-                        param_name="weight",
-                        axis=0,
-                        indices=residual_indices,
-                        role="post_attention_norm",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.q_proj),
-                        param_name="weight",
-                        axis=0,
-                        indices=residual_indices,
-                        role="q_proj_out",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.q_proj),
-                        param_name="weight",
-                        axis=1,
-                        indices=residual_indices,
-                        role="q_proj_in",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.k_proj),
-                        param_name="weight",
-                        axis=0,
-                        indices=kv_indices,
-                        role="k_proj_out",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.k_proj),
-                        param_name="weight",
-                        axis=1,
-                        indices=residual_indices,
-                        role="k_proj_in",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.v_proj),
-                        param_name="weight",
-                        axis=0,
-                        indices=kv_indices,
-                        role="v_proj_out",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.v_proj),
-                        param_name="weight",
-                        axis=1,
-                        indices=residual_indices,
-                        role="v_proj_in",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.o_proj),
-                        param_name="weight",
-                        axis=0,
-                        indices=residual_indices,
-                        role="o_proj_out",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.attention.o_proj),
-                        param_name="weight",
-                        axis=1,
-                        indices=residual_indices,
-                        role="o_proj_in",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.mlp.gate_proj),
-                        param_name="weight",
-                        axis=1,
-                        indices=residual_indices,
-                        role="gate_proj_in",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.mlp.up_proj),
-                        param_name="weight",
-                        axis=1,
-                        indices=residual_indices,
-                        role="up_proj_in",
-                    ),
-                    SliceSpec(
-                        module_path=adapter.module_path(model, handles.mlp.down_proj),
-                        param_name="weight",
-                        axis=0,
-                        indices=residual_indices,
-                        role="down_proj_out",
-                    ),
-                )
-            )
-
-        groups.append(
-            PruningGroup(
-                group_id="channel.bundle{}".format(channel_idx),
-                family="channel",
-                layer_idx=None,
-                local_idx=channel_idx,
-                members=("hidden_stream", "attention", "mlp", "lm_head"),
-                dependent_slices=tuple(dependent_slices),
-                width=len(residual_indices),
-                metadata={
-                    "residual_indices": residual_indices,
-                    "kv_indices": kv_indices,
-                    "channel_idx": channel_idx,
-                },
-            )
-        )
-
-    return DiscoveryContext(
-        mode="channel",
-        family_key=adapter.family_for_model(model),
-        model_class_path=adapter.model_class_path(model),
-        config_class_path=adapter.config_class_path(model),
-        base_config=adapter.config_to_dict(model),
-        groups=tuple(groups),
-        layer_metadata=layer_metadata,
-        hidden_size=first.hidden_size,
-        num_attention_heads=first.num_attention_heads,
-        num_key_value_heads=first.num_key_value_heads,
-        head_dim=first.head_dim,
-        metadata={
-            "discovery_kind": "adapter_rules",
-            "channel_group_kind": "per_head_channel_bundle",
-        },
+    return _discover_residual_channels(
+        model,
+        adapter,
+        layer_metadata,
+        first,
+        adapter.get_embed_tokens(model),
+        adapter.get_final_norm(model),
+        adapter.get_lm_head(model),
     )
 
 
-def _discover_hidden_stream_channelwise(
+def _discover_residual_channels(
     model,
     adapter: BaseModelAdapter,
     layer_metadata: tuple[LayerMetadata, ...],
@@ -463,7 +276,7 @@ def _discover_hidden_stream_channelwise(
 
         groups.append(
             PruningGroup(
-                group_id="channel.hidden{}".format(channel_idx),
+                group_id=f"channel.hidden{channel_idx}",
                 family="channel",
                 layer_idx=None,
                 local_idx=channel_idx,
@@ -472,7 +285,6 @@ def _discover_hidden_stream_channelwise(
                 width=1,
                 metadata={
                     "residual_indices": residual_indices,
-                    "kv_indices": (),
                     "channel_idx": channel_idx,
                 },
             )

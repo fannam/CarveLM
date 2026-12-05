@@ -3,8 +3,10 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 import torch
+import torch.nn as nn
 
-from ...language.pruners._engine.types import (
+from carve_lm._pruning.selection import ExplicitSelectionMixin
+from carve_lm._pruning.types import (
     DiscoveryContext,
     LayerMetadata,
     PruningGroup,
@@ -12,6 +14,7 @@ from ...language.pruners._engine.types import (
     PruningResult,
     SliceSpec,
 )
+
 from ...merger.adapters import resolve_model_adapter as resolve_merger_adapter
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 from ..core import PRUNER_REGISTRY
@@ -167,22 +170,36 @@ class WidthPruner:
         old_head_dim = self.adapter.head_dim(self.model, first_block)
         old_hidden_size = num_heads * old_head_dim
 
+        channel_groups = self._channel_groups(self.model, old_head_dim)
+        group_size = len(channel_groups[0])
         if keep_channel_indices is None:
             if target_hidden_size is None:
                 raise TypeError("target_hidden_size or keep_channel_indices must be provided.")
             if target_hidden_size <= 0 or target_hidden_size >= old_hidden_size:
-                raise ValueError("target_hidden_size must be in [1, {}).".format(old_hidden_size))
-            if target_hidden_size % num_heads != 0:
-                raise ValueError("target_hidden_size must preserve whole per-head channel bundles.")
-            bundle_scores = self._bundle_scores(hidden_importance, old_head_dim, num_heads)
-            keep_count = target_hidden_size // num_heads
-            keep_channel_indices = sorted_topk_indices(bundle_scores, keep_count, device=self.device)
+                raise ValueError(f"target_hidden_size must be in [1, {old_hidden_size}).")
+            unit = num_heads * group_size
+            if target_hidden_size % unit != 0:
+                raise ValueError(
+                    f"target_hidden_size must be a multiple of {unit} "
+                    f"({num_heads} heads x {group_size} channel(s) per rotary frequency)."
+                )
+            channel_scores = self._bundle_scores(hidden_importance, old_head_dim, num_heads)
+            group_scores = torch.stack([channel_scores[list(group)].sum() for group in channel_groups])
+            keep_groups = sorted_topk_indices(group_scores, target_hidden_size // unit, device=self.device)
+            keep_channel_indices = sorted(channel for idx in keep_groups for channel in channel_groups[idx])
         else:
             keep_channel_indices = sorted({int(index) for index in keep_channel_indices})
             if not keep_channel_indices:
-                raise ValueError("At least one hidden channel bundle must be kept.")
+                raise ValueError("At least one hidden channel must be kept.")
             if min(keep_channel_indices) < 0 or max(keep_channel_indices) >= old_head_dim:
                 raise ValueError("keep_channel_indices must be valid per-head channel offsets.")
+            kept = set(keep_channel_indices)
+            for group in channel_groups:
+                if kept & set(group) and not set(group) <= kept:
+                    raise ValueError(
+                        f"keep_channel_indices must keep whole rotary groups: channels {group} share one rotary "
+                        "frequency (row/column halves and their rotate_half partners), so keep all or none of them."
+                    )
 
         keep_channel_indices = list(keep_channel_indices)
         new_head_dim = len(keep_channel_indices)
@@ -252,6 +269,9 @@ class WidthPruner:
                 slice_linear(output_projection, out_indices=residual_indices, in_indices=None),
             )
 
+        self._slice_position_embedding(pruned_model, residual_indices)
+        self.adapter.patch_patch_embed_width(pruned_model, new_hidden_size)
+        self._keep_rotary_frequencies(pruned_model, channel_groups, keep_channel_indices)
         self._slice_merger_input_boundary(pruned_model, residual_indices, old_hidden_size)
         self.adapter.patch_hidden_size(pruned_model, new_hidden_size)
         if record_history:
@@ -264,6 +284,35 @@ class WidthPruner:
             )
         return pruned_model
 
+    def _channel_groups(self, model, head_dim: int) -> list[tuple[int, ...]]:
+        groups = self.adapter.rotary_channel_groups(model, head_dim)
+        return groups if groups is not None else [(channel,) for channel in range(head_dim)]
+
+    def _slice_position_embedding(self, model, residual_indices: list[int]) -> None:
+        pos_embed = self.adapter.get_position_embedding(model)
+        if pos_embed is None:
+            return
+        new_embed = nn.Embedding(pos_embed.num_embeddings, len(residual_indices)).to(
+            pos_embed.weight.device, dtype=pos_embed.weight.dtype
+        )
+        new_embed.weight.data.copy_(pos_embed.weight.data[:, residual_indices])
+        self.adapter.get_visual_model(model).pos_embed = new_embed
+
+    def _keep_rotary_frequencies(self, model, channel_groups, keep_channel_indices) -> None:
+        """Keep the rotary frequencies of the kept channels, so each keeps its original angle.
+
+        (A config built from the new ``head_dim`` would compute different
+        frequencies; ``load_pruned`` replays this step, so it reloads correctly.)
+        """
+        rotary = self.adapter.get_rotary_embedding(model)
+        if rotary is None:
+            return
+        kept = set(keep_channel_indices)
+        kept_frequencies = [idx for idx, group in enumerate(channel_groups) if group[0] in kept]
+        rotary.register_buffer("inv_freq", rotary.inv_freq[kept_frequencies].clone(), persistent=False)
+        if hasattr(rotary, "dim"):
+            rotary.dim = 2 * len(kept_frequencies)
+
     def _slice_merger_input_boundary(
         self,
         model,
@@ -272,7 +321,8 @@ class WidthPruner:
     ) -> None:
         try:
             merger_adapter = resolve_merger_adapter(model, self.adapter.name)
-        except Exception:
+        except (KeyError, TypeError):
+            # No merger adapter for this family: nothing downstream of the vision blocks to slice.
             return
 
         for merger in merger_adapter.get_mergers(model):
@@ -327,17 +377,13 @@ class WidthPruner:
     ) -> None:
         missing_blocks = [block_idx for block_idx in range(num_blocks) if block_idx not in scores]
         if missing_blocks:
-            raise ValueError("{} is missing scores for blocks {}.".format(score_name, missing_blocks))
+            raise ValueError(f"{score_name} is missing scores for blocks {missing_blocks}.")
         for block_idx in range(num_blocks):
             tensor = scores[block_idx] if torch.is_tensor(scores[block_idx]) else torch.as_tensor(scores[block_idx])
             if tensor.ndim != 1 or tensor.numel() != expected_numel:
                 raise ValueError(
-                    "{}[{}] must contain {} 1D scores, received shape {}.".format(
-                        score_name,
-                        block_idx,
-                        expected_numel,
-                        tuple(tensor.shape),
-                    )
+                    f"{score_name}[{block_idx}] must contain {expected_numel} 1D "
+                    f"scores, received shape {tuple(tensor.shape)}."
                 )
 
     def _bundle_scores(self, hidden_importance, old_head_dim: int, num_heads: int) -> torch.Tensor:
@@ -359,10 +405,8 @@ class WidthPruner:
         expected_hidden = old_head_dim * num_heads
         if global_scores.ndim != 1 or global_scores.numel() != expected_hidden:
             raise ValueError(
-                "hidden_importance must resolve to {} 1D scores, received shape {}.".format(
-                    expected_hidden,
-                    tuple(global_scores.shape),
-                )
+                f"hidden_importance must resolve to {expected_hidden} 1D scores, "
+                f"received shape {tuple(global_scores.shape)}."
             )
 
         return torch.stack(
@@ -382,12 +426,12 @@ class WidthPruner:
     def _append_history(model, strategy: str, **metadata) -> None:
         history = list(getattr(model.config, "pruning_history", []))
         history.append({"strategy": strategy, **metadata})
-        setattr(model.config, "pruning_history", history)
-        setattr(model.config, "last_pruning_strategy", strategy)
+        model.config.pruning_history = history
+        model.config.last_pruning_strategy = strategy
 
 
 @PRUNER_REGISTRY.register("width.channel")
-class WidthChannelPruner(WidthPruner):
+class WidthChannelPruner(ExplicitSelectionMixin, WidthPruner):
     config_cls = WidthChannelConfig
     canonical_name = "width.channel"
     legacy_mode = "channel"
@@ -427,11 +471,11 @@ class WidthChannelPruner(WidthPruner):
             for block_idx in range(len(blocks))
         )
         groups = []
-        for channel_idx in range(first.head_dim):
+        for channel_idx, channel_offsets in enumerate(self._channel_groups(self.model, first.head_dim)):
             residual_indices = self._residual_indices(
                 num_heads=first.num_attention_heads,
                 head_dim=first.head_dim,
-                channel_indices=[channel_idx],
+                channel_indices=list(channel_offsets),
             )
             dependent_slices = []
             patch_projection = self.adapter.get_patch_embed_projection(self.model)
@@ -508,7 +552,7 @@ class WidthChannelPruner(WidthPruner):
                             param_name="weight",
                             axis=1,
                             indices=tuple(residual_indices),
-                            role="{}_in".format(projection_name),
+                            role=f"{projection_name}_in",
                         )
                     )
                 dependent_slices.append(
@@ -517,13 +561,13 @@ class WidthChannelPruner(WidthPruner):
                         param_name="weight",
                         axis=0,
                         indices=tuple(residual_indices),
-                        role="{}_out".format(output_name),
+                        role=f"{output_name}_out",
                     )
                 )
 
             groups.append(
                 PruningGroup(
-                    group_id="vision.channel.bundle{}".format(channel_idx),
+                    group_id=f"vision.channel.bundle{channel_idx}",
                     family="channel",
                     layer_idx=None,
                     local_idx=channel_idx,
@@ -533,6 +577,7 @@ class WidthChannelPruner(WidthPruner):
                     metadata={
                         "residual_indices": tuple(residual_indices),
                         "channel_idx": channel_idx,
+                        "channel_offsets": tuple(channel_offsets),
                     },
                 )
             )
@@ -551,7 +596,7 @@ class WidthChannelPruner(WidthPruner):
             head_dim=first.head_dim,
             metadata={
                 "component": "vision",
-                "channel_group_kind": "per_head_channel_bundle",
+                "channel_group_kind": "per_head_rotary_frequency",
             },
         )
         return self._last_context
@@ -570,9 +615,7 @@ class WidthChannelPruner(WidthPruner):
         estimate_hidden_channels = getattr(estimator, "estimate_hidden_channels", None)
         if estimate_hidden_channels is None:
             raise TypeError(
-                "Estimator '{}' does not expose estimate_hidden_channels().".format(
-                    self.config.estimator.name
-                )
+                f"Estimator '{self.config.estimator.name}' does not expose estimate_hidden_channels()."
             )
 
         if dataloader is None:
@@ -587,13 +630,13 @@ class WidthChannelPruner(WidthPruner):
             num_heads=first.num_attention_heads,
         )
         self._last_scores = {
-            group.group_id: float(bundle_scores[group.local_idx].item())
+            group.group_id: float(bundle_scores[list(group.metadata["channel_offsets"])].sum().item())
             for group in self._last_context.groups
         }
         return self._last_scores
 
     def select(self, scores: dict[str, float] | None = None) -> PruningPlan:
-        scores = scores or self._last_scores
+        scores = self._last_scores if scores is None else scores
         if scores is None:
             raise ValueError("scores must be provided or estimated first.")
         if self._last_context is None:
@@ -602,13 +645,10 @@ class WidthChannelPruner(WidthPruner):
         context = self._last_context
         group_width = context.groups[0].width if context.groups else context.num_attention_heads
         raw_keep_hidden = max(1, context.hidden_size - int(context.hidden_size * self.config.pruning_ratio))
-        round_to = self.config.round_to or context.num_attention_heads
+        round_to = self.config.round_to or group_width
         if round_to % group_width != 0:
             raise ValueError(
-                "round_to={} must be a multiple of the channel bundle width {}.".format(
-                    round_to,
-                    group_width,
-                )
+                f"round_to={round_to} must be a multiple of the channel bundle width {group_width}."
             )
         raw_keep_hidden -= raw_keep_hidden % round_to
         if raw_keep_hidden <= 0:
@@ -618,34 +658,45 @@ class WidthChannelPruner(WidthPruner):
             context.groups,
             key=lambda group: (-scores.get(group.group_id, 0.0), group.group_id),
         )
-        selected_groups = sorted(ranked[:keep_group_count], key=lambda group: group.local_idx)
-        selected_ids = tuple(group.group_id for group in selected_groups)
-        selected_id_set = set(selected_ids)
-        pruned_ids = tuple(group.group_id for group in context.groups if group.group_id not in selected_id_set)
-        selected_channel_indices = [group.local_idx for group in selected_groups]
+        selected_ids = [group.group_id for group in ranked[:keep_group_count]]
+        self._last_plan = self._plan_from_selected(
+            selected_ids, scores, {"selection": "policy", "round_to": round_to}
+        )
+        return self._last_plan
+
+    def _plan_from_selected(self, selected_ids, scores, metadata) -> PruningPlan:
+        context = self._last_context
+        selected_set = set(selected_ids)
+        selected_groups = sorted(
+            (group for group in context.groups if group.group_id in selected_set), key=lambda group: group.local_idx
+        )
+        if not selected_groups:
+            raise ValueError("Vision channel pruning must keep at least one channel bundle.")
+        selected_channel_indices = sorted(
+            offset for group in selected_groups for offset in group.metadata["channel_offsets"]
+        )
         selected_residual_indices = self._residual_indices(
             num_heads=context.num_attention_heads,
             head_dim=context.head_dim,
             channel_indices=selected_channel_indices,
         )
-
-        self._last_plan = PruningPlan(
+        return PruningPlan(
             mode="channel",
-            selected_group_ids=selected_ids,
-            pruned_group_ids=pruned_ids,
+            selected_group_ids=tuple(group.group_id for group in selected_groups),
+            pruned_group_ids=tuple(group.group_id for group in context.groups if group.group_id not in selected_set),
             scores={group.group_id: float(scores.get(group.group_id, 0.0)) for group in context.groups},
             metadata={
+                "round_to": None,
+                **metadata,
                 "target_hidden_size": len(selected_residual_indices),
-                "round_to": round_to,
-                "selected_channel_count": len(selected_groups),
+                "selected_channel_count": len(selected_channel_indices),
                 "selected_channel_indices": selected_channel_indices,
                 "selected_residual_indices": selected_residual_indices,
             },
         )
-        return self._last_plan
 
     def apply(self, plan: PruningPlan | None = None) -> PruningResult:
-        plan = plan or self._last_plan
+        plan = self._last_plan if plan is None else plan
         if plan is None:
             raise ValueError("plan must be provided or selected first.")
         if self._last_context is None:
@@ -681,14 +732,15 @@ class WidthChannelPruner(WidthPruner):
         return self.apply()
 
     def save_pruned(self, output_dir, result: PruningResult | None = None):
-        result = result or self._last_result
+        result = self._last_result if result is None else result
         if result is None:
             raise ValueError("No pruning result is available to save.")
         return save_pruned_result(output_dir, result)
 
     @classmethod
-    def load_pruned(cls, output_dir, device: str | None = None, dtype=None) -> PruningResult:
-        return load_pruned_result(cls, output_dir, device=device, dtype=dtype)
+    def load_pruned(cls, output_dir, device: str | None = None, dtype=None, *, trusted_modules=()) -> PruningResult:
+        """Reload a saved pruning result; see ``carve_lm._pruning.manifest.load_pruned_result``."""
+        return load_pruned_result(cls, output_dir, device=device, dtype=dtype, trusted_modules=trusted_modules)
 
 
 def _build_layer_metadata(model, adapter: BaseVisionAdapter, block_idx: int) -> LayerMetadata:

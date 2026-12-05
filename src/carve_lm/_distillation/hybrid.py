@@ -69,8 +69,8 @@ class HybridDistiller:
     def _initialize_history(self) -> dict[str, list[float]]:
         history = {"train_loss": [], "val_loss": []}
         for metric_key in self._tracked_metric_keys():
-            history["train_{}".format(metric_key)] = []
-            history["val_{}".format(metric_key)] = []
+            history[f"train_{metric_key}"] = []
+            history[f"val_{metric_key}"] = []
         return history
 
     def _resolve_teacher_kept_layers(self, block_layers_to_prune):
@@ -305,7 +305,7 @@ class HybridDistiller:
             raise ValueError("Validation loader did not contain any valid target tokens.")
         metrics = {"val_loss": total_loss / total_tokens}
         for metric_key in self._tracked_metric_keys():
-            metrics["val_{}".format(metric_key)] = metric_sums[metric_key] / total_tokens
+            metrics[f"val_{metric_key}"] = metric_sums[metric_key] / total_tokens
         return metrics
 
     def distill(
@@ -411,7 +411,7 @@ class HybridDistiller:
                 avg_train = epoch_loss / epoch_tokens
                 self.history["train_loss"].append(avg_train)
                 for metric_key in self._tracked_metric_keys():
-                    self.history["train_{}".format(metric_key)].append(metric_sums[metric_key] / epoch_tokens)
+                    self.history[f"train_{metric_key}"].append(metric_sums[metric_key] / epoch_tokens)
 
                 val_metrics = self._run_validation(
                     val_loader,
@@ -427,7 +427,7 @@ class HybridDistiller:
                     self.history["val_loss"].append(val_metrics["val_loss"])
                     val_payload = {"val_loss": val_metrics["val_loss"], "epoch": epoch, "step": global_step}
                     for metric_key in self._tracked_metric_keys():
-                        history_key = "val_{}".format(metric_key)
+                        history_key = f"val_{metric_key}"
                         self.history[history_key].append(val_metrics[history_key])
                         val_payload[history_key] = val_metrics[history_key]
                     maybe_log_wandb(run, val_payload)

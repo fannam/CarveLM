@@ -7,6 +7,8 @@ from pathlib import Path
 import torch
 import torch.nn as nn
 
+from carve_lm._core.state import load_model_state, save_model_state
+
 from .config import QuantConfig
 from .modules import QuantizedLinear
 from .quantizer import QuantizationResult
@@ -14,7 +16,8 @@ from .quantizer import QuantizationResult
 logger = logging.getLogger(__name__)
 
 QUANTIZATION_MANIFEST_NAME = "quantization_manifest.json"
-QUANTIZATION_WEIGHTS_NAME = "quantized_model.pt"
+QUANTIZATION_WEIGHTS_NAME = "quantized_model.safetensors"
+LEGACY_QUANTIZATION_WEIGHTS_NAME = "quantized_model.pt"
 
 
 def save_quantized(
@@ -42,6 +45,7 @@ def save_quantized(
                 "group_size": module.group_size,
                 "act_bits": module.act_bits,
                 "pack_weights": module.pack_weights,
+                "dtype": str(module.scales.dtype).removeprefix("torch."),
             }
 
     manifest = {
@@ -54,8 +58,7 @@ def save_quantized(
     with open(manifest_path, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
-    weights_path = save_dir / QUANTIZATION_WEIGHTS_NAME
-    torch.save(model.state_dict(), weights_path)
+    save_model_state(model, save_dir / QUANTIZATION_WEIGHTS_NAME)
 
     # If model has config and save_pretrained, also save HF config
     if hasattr(model, "config") and hasattr(model.config, "to_dict"):
@@ -65,6 +68,20 @@ def save_quantized(
 
     logger.info(f"Quantized model saved to {save_dir}")
     return save_dir
+
+
+def _module_dtype(meta: dict, original: nn.Module | None) -> torch.dtype:
+    """Dtype for a placeholder layer: the recorded one, else the module it replaces."""
+    name = meta.get("dtype")
+    if name is not None:
+        dtype = getattr(torch, name, None)
+        if not isinstance(dtype, torch.dtype):
+            raise ValueError(f"Unknown dtype {name!r} in quantization manifest.")
+        return dtype
+    weight = getattr(original, "weight", None)
+    if torch.is_tensor(weight) and weight.is_floating_point():
+        return weight.dtype
+    return torch.float32
 
 
 def load_quantized(
@@ -80,13 +97,15 @@ def load_quantized(
     if not manifest_path.exists():
         raise FileNotFoundError(f"Manifest not found at {manifest_path}")
 
-    with open(manifest_path, "r", encoding="utf-8") as f:
+    with open(manifest_path, encoding="utf-8") as f:
         manifest = json.load(f)
 
     quantized_modules = manifest.get("quantized_modules", {})
 
     # Replace modules in base_model with QuantizedLinear placeholders
     for name, meta in quantized_modules.items():
+        parent_name, child_name = name.rsplit(".", 1) if "." in name else ("", name)
+        parent = base_model.get_submodule(parent_name) if parent_name else base_model
         q_layer = QuantizedLinear(
             in_features=meta["in_features"],
             out_features=meta["out_features"],
@@ -98,16 +117,17 @@ def load_quantized(
             act_bits=meta.get("act_bits"),
             pack_weights=meta.get("pack_weights", True),
             device=device,
+            dtype=_module_dtype(meta, getattr(parent, child_name, None)),
         )
-        parent_name, child_name = name.rsplit(".", 1) if "." in name else ("", name)
-        parent = base_model.get_submodule(parent_name) if parent_name else base_model
         setattr(parent, child_name, q_layer)
 
-    # Load weights
-    weights_path = save_dir / QUANTIZATION_WEIGHTS_NAME
-    state_dict = torch.load(weights_path, map_location=device)
-    base_model.load_state_dict(state_dict)
     base_model.to(device)
+    load_model_state(
+        base_model,
+        save_dir / QUANTIZATION_WEIGHTS_NAME,
+        legacy_path=save_dir / LEGACY_QUANTIZATION_WEIGHTS_NAME,
+        device=device,
+    )
 
     logger.info(f"Quantized model successfully loaded from {save_dir}")
     return base_model

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Any, Iterator, Sequence
+from collections.abc import Iterator, Sequence
+from typing import Any
 
 import torch.nn as nn
 
@@ -25,6 +26,7 @@ from ..._quantization import (
     get_quantization_summary,
     load_quantized,
     save_quantized,
+    set_dequantized_cache,
 )
 
 LLM_DEFAULT_TARGET_MODULES = (
@@ -84,6 +86,7 @@ __all__ = [
     "QuantScheme",
     "QuantizationResult",
     "QuantizedLinear",
+    "set_dequantized_cache",
     "RTNQuantizer",
     "SmoothQuantConfig",
     "SmoothQuantQuantizer",

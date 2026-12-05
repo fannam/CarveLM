@@ -1,13 +1,14 @@
 from __future__ import annotations
 
-from typing import Dict, Sequence
+from collections.abc import Sequence
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from ...language.estimators._base import _ActivationAccumulator, _move_batch_to_device, _remove_hooks
+from carve_lm._estimation.base import _ActivationAccumulator, _move_batch_to_device, _remove_hooks
+
 from ..adapters import BaseMergerAdapter, resolve_model_adapter
 
 
@@ -39,7 +40,7 @@ class _BaseMergerActivationEstimator(_BaseMergerEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
         mergers = self.adapter.get_mergers(self.model)
         input_hidden_size = self.adapter.input_hidden_size(self.model, mergers[0])
@@ -77,7 +78,7 @@ class _BaseMergerActivationEstimator(_BaseMergerEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
         mergers = self.adapter.get_mergers(self.model)
         accumulators = []
@@ -104,7 +105,7 @@ class _BaseMergerActivationEstimator(_BaseMergerEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
         mergers = self.adapter.get_mergers(self.model)
         output_hidden_size = self.adapter.output_hidden_size(self.model, mergers[0])
@@ -150,13 +151,13 @@ class _BaseMergerMagnitudeEstimator(_BaseMergerEstimator):
             return torch.norm(tensor, p=1, dim=dim)
         if agg == "l2":
             return torch.norm(tensor, p=2, dim=dim)
-        raise ValueError("Unknown aggregation (norm type): {}. Choose 'l1' or 'l2'.".format(agg))
+        raise ValueError(f"Unknown aggregation (norm type): {agg}. Choose 'l1' or 'l2'.")
 
     @staticmethod
     def _scalar_slice_importance(tensor: torch.Tensor) -> torch.Tensor:
         return tensor.abs()
 
-    def estimate_input_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_input_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         self.model.eval()
         mergers = self.adapter.get_mergers(self.model)
         input_hidden_size = self.adapter.input_hidden_size(self.model, mergers[0])
@@ -189,7 +190,7 @@ class _BaseMergerMagnitudeEstimator(_BaseMergerEstimator):
                 )
         return {"merger_input_channels": importance.cpu()}
 
-    def estimate_intermediate_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_intermediate_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         self.model.eval()
         importance = None
         for merger in self.adapter.get_mergers(self.model):
@@ -205,7 +206,7 @@ class _BaseMergerMagnitudeEstimator(_BaseMergerEstimator):
             importance = merger_importance if importance is None else importance + merger_importance
         return {"merger_intermediate_channels": importance.cpu()}
 
-    def estimate_output_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_output_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         self.model.eval()
         importance = None
         for merger in self.adapter.get_mergers(self.model):
@@ -233,11 +234,8 @@ def _reduce_input_channel_scores(
     expected_width = input_hidden_size * merge_factor
     if scores.numel() != expected_width:
         raise ValueError(
-            "Expected merger input scores with {} or {} elements, received {}.".format(
-                input_hidden_size,
-                expected_width,
-                scores.numel(),
-            )
+            f"Expected merger input scores with {input_hidden_size} or "
+            f"{expected_width} elements, received {scores.numel()}."
         )
     return scores.reshape(merge_factor, input_hidden_size).sum(dim=0)
 
@@ -264,19 +262,19 @@ class _BaseMergerRandomEstimator(_BaseMergerEstimator):
         generator.manual_seed(self.seed)
         return generator
 
-    def estimate_input_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_input_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         del agg
         mergers = self.adapter.get_mergers(self.model)
         input_hidden_size = self.adapter.input_hidden_size(self.model, mergers[0])
         return {"merger_input_channels": torch.rand(input_hidden_size, generator=self._generator())}
 
-    def estimate_intermediate_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_intermediate_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         del agg
         mergers = self.adapter.get_mergers(self.model)
         intermediate_size = self.adapter.get_projections(mergers[0]).fc1.out_features
         return {"merger_intermediate_channels": torch.rand(intermediate_size, generator=self._generator())}
 
-    def estimate_output_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_output_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         del agg
         mergers = self.adapter.get_mergers(self.model)
         output_hidden_size = self.adapter.output_hidden_size(self.model, mergers[0])

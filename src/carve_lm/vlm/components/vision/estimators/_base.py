@@ -1,21 +1,23 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from typing import Any, Dict, List, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 from tqdm.auto import tqdm
 
-from ...language.core.scoring import calculate_importance
-from ...language.estimators._base import (
+from carve_lm._core.scoring import calculate_importance
+from carve_lm._estimation.base import (
     _ActivationAccumulator,
     _move_batch_to_device,
     _remove_hooks,
     _sequence_mean,
     _sum_cosine_distances,
 )
+
 from ..adapters import BaseVisionAdapter, resolve_model_adapter
 
 
@@ -51,7 +53,7 @@ class _BaseVisionActivationEstimator(_BaseVisionEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[int, torch.Tensor]:
+    ) -> dict[int, torch.Tensor]:
         self.model.eval()
         blocks = self.adapter.get_blocks(self.model)
         importance_by_block = {}
@@ -93,7 +95,7 @@ class _BaseVisionActivationEstimator(_BaseVisionEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[int, torch.Tensor]:
+    ) -> dict[int, torch.Tensor]:
         self.model.eval()
         importance_by_block = {}
         hooks = []
@@ -130,9 +132,9 @@ class _BaseVisionActivationEstimator(_BaseVisionEstimator):
         self,
         dataloader: DataLoader,
         agg: str = "l2",
-    ) -> Dict[str, torch.Tensor]:
+    ) -> dict[str, torch.Tensor]:
         self.model.eval()
-        importance_by_key: Dict[str, _ActivationAccumulator] = {}
+        importance_by_key: dict[str, _ActivationAccumulator] = {}
         hooks = []
 
         def make_hook(key: str):
@@ -144,8 +146,8 @@ class _BaseVisionActivationEstimator(_BaseVisionEstimator):
 
         for block_idx, block in enumerate(self.adapter.get_blocks(self.model)):
             hidden_size = self.adapter.hidden_size(self.model, block)
-            norm1_key = "vision_block{}_norm1".format(block_idx)
-            norm2_key = "vision_block{}_norm2".format(block_idx)
+            norm1_key = f"vision_block{block_idx}_norm1"
+            norm2_key = f"vision_block{block_idx}_norm2"
             importance_by_key[norm1_key] = _ActivationAccumulator(hidden_size, agg, self.device)
             importance_by_key[norm2_key] = _ActivationAccumulator(hidden_size, agg, self.device)
             hooks.append(self.adapter.get_norm1(block).register_forward_hook(make_hook(norm1_key)))
@@ -186,7 +188,7 @@ class _BaseVisionMagnitudeEstimator(_BaseVisionEstimator):
             return torch.norm(tensor, p=1, dim=dim)
         if agg == "l2":
             return torch.norm(tensor, p=2, dim=dim)
-        raise ValueError("Unknown aggregation (norm type): {}. Choose 'l1' or 'l2'.".format(agg))
+        raise ValueError(f"Unknown aggregation (norm type): {agg}. Choose 'l1' or 'l2'.")
 
     @staticmethod
     def _scalar_slice_importance(tensor: torch.Tensor) -> torch.Tensor:
@@ -206,7 +208,7 @@ class _BaseVisionMagnitudeEstimator(_BaseVisionEstimator):
             for row in base_rows
         ]
 
-    def estimate_attention_heads(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_attention_heads(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         self.model.eval()
         importance_by_block = {}
         with torch.no_grad():
@@ -245,7 +247,7 @@ class _BaseVisionMagnitudeEstimator(_BaseVisionEstimator):
                 importance_by_block[block_idx] = torch.stack(scores).cpu()
         return importance_by_block
 
-    def estimate_mlp_neurons(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_mlp_neurons(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         self.model.eval()
         importance_by_block = {}
         with torch.no_grad():
@@ -272,7 +274,7 @@ class _BaseVisionMagnitudeEstimator(_BaseVisionEstimator):
                 importance_by_block[block_idx] = (input_norm + output_norm).cpu()
         return importance_by_block
 
-    def estimate_hidden_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_hidden_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         self.model.eval()
         importance_by_key = {}
         with torch.no_grad():
@@ -301,7 +303,7 @@ class _BaseVisionMagnitudeEstimator(_BaseVisionEstimator):
                 if output_projection.bias is not None:
                     importance.add_(self._scalar_slice_importance(output_projection.bias.detach().to(self.device)))
 
-                importance_by_key["vision_block{}_hidden_channels".format(block_idx)] = importance.cpu()
+                importance_by_key[f"vision_block{block_idx}_hidden_channels"] = importance.cpu()
         return importance_by_key
 
 
@@ -316,9 +318,9 @@ class _BaseVisionSimilarityLayerEstimator(_BaseVisionEstimator):
     ):
         super().__init__(model=model, device=device, model_adapter=model_adapter)
         self.model = model.eval().to(device)
-        self._inputs: Dict[str, torch.Tensor] = {}
-        self._outputs: Dict[str, torch.Tensor] = {}
-        self._hooks: List[Any] = []
+        self._inputs: dict[str, torch.Tensor] = {}
+        self._outputs: dict[str, torch.Tensor] = {}
+        self._hooks: list[Any] = []
 
     def _capture_input(self, key: str):
         def hook(module: nn.Module, inputs: Any, output: Any) -> None:
@@ -341,22 +343,22 @@ class _BaseVisionSimilarityLayerEstimator(_BaseVisionEstimator):
         for block_idx, block in enumerate(self.adapter.get_blocks(self.model)):
             self._hooks.append(
                 self.adapter.get_norm1(block).register_forward_hook(
-                    self._capture_input("attn_in_{}".format(block_idx))
+                    self._capture_input(f"attn_in_{block_idx}")
                 )
             )
             self._hooks.append(
                 self.adapter.get_attention_module(block).register_forward_hook(
-                    self._capture_output("attn_out_{}".format(block_idx))
+                    self._capture_output(f"attn_out_{block_idx}")
                 )
             )
             self._hooks.append(
                 self.adapter.get_norm2(block).register_forward_hook(
-                    self._capture_input("mlp_in_{}".format(block_idx))
+                    self._capture_input(f"mlp_in_{block_idx}")
                 )
             )
             self._hooks.append(
                 self.adapter.get_mlp_module(block).register_forward_hook(
-                    self._capture_output("mlp_out_{}".format(block_idx))
+                    self._capture_output(f"mlp_out_{block_idx}")
                 )
             )
 
@@ -365,10 +367,10 @@ class _BaseVisionSimilarityLayerEstimator(_BaseVisionEstimator):
         self._hooks = []
 
     @torch.no_grad()
-    def estimate(self, dataloader: DataLoader) -> Dict[str, List[float]]:
+    def estimate(self, dataloader: DataLoader) -> dict[str, list[float]]:
         num_blocks = len(self.adapter.get_blocks(self.model))
-        attention_scores: Dict[int, List[float]] = defaultdict(list)
-        mlp_scores: Dict[int, List[float]] = defaultdict(list)
+        attention_scores: dict[int, list[float]] = defaultdict(list)
+        mlp_scores: dict[int, list[float]] = defaultdict(list)
 
         self._register_hooks()
         try:
@@ -378,15 +380,15 @@ class _BaseVisionSimilarityLayerEstimator(_BaseVisionEstimator):
                 self.model(**_move_batch_to_device(batch, self.device))
 
                 for block_idx in range(num_blocks):
-                    attn_input = self._inputs.get("attn_in_{}".format(block_idx))
-                    attn_output = self._outputs.get("attn_out_{}".format(block_idx))
+                    attn_input = self._inputs.get(f"attn_in_{block_idx}")
+                    attn_output = self._outputs.get(f"attn_out_{block_idx}")
                     if attn_input is not None and attn_output is not None:
                         attention_scores[block_idx].append(
                             calculate_importance(attn_input, attn_input + attn_output)
                         )
 
-                    mlp_input = self._inputs.get("mlp_in_{}".format(block_idx))
-                    mlp_output = self._outputs.get("mlp_out_{}".format(block_idx))
+                    mlp_input = self._inputs.get(f"mlp_in_{block_idx}")
+                    mlp_output = self._outputs.get(f"mlp_out_{block_idx}")
                     if mlp_input is not None and mlp_output is not None:
                         mlp_scores[block_idx].append(
                             calculate_importance(mlp_input, mlp_input + mlp_output)
@@ -418,15 +420,12 @@ class _BaseVisionSimilarityBlockEstimator(_BaseVisionEstimator):
         num_blocks = len(self.adapter.get_blocks(self.model))
         if block_size > num_blocks:
             raise ValueError(
-                "block_size ({}) cannot be greater than num_vision_blocks ({})".format(
-                    block_size,
-                    num_blocks,
-                )
+                f"block_size ({block_size}) cannot be greater than num_vision_blocks ({num_blocks})"
             )
-        self._attn_inputs: Dict[int, torch.Tensor] = {}
-        self._mlp_inputs: Dict[int, torch.Tensor] = {}
-        self._mlp_outputs: Dict[int, torch.Tensor] = {}
-        self._hooks: List[Any] = []
+        self._attn_inputs: dict[int, torch.Tensor] = {}
+        self._mlp_inputs: dict[int, torch.Tensor] = {}
+        self._mlp_outputs: dict[int, torch.Tensor] = {}
+        self._hooks: list[Any] = []
 
     def _register_hooks(self) -> None:
         self._attn_inputs.clear()
@@ -461,7 +460,7 @@ class _BaseVisionSimilarityBlockEstimator(_BaseVisionEstimator):
         self._hooks = []
 
     @torch.no_grad()
-    def estimate(self, dataloader: DataLoader) -> List[float]:
+    def estimate(self, dataloader: DataLoader) -> list[float]:
         num_blocks = len(self.adapter.get_blocks(self.model))
         max_start = num_blocks - self.block_size + 1
         importance_sums = [0.0 for _ in range(max_start)]
@@ -471,7 +470,7 @@ class _BaseVisionSimilarityBlockEstimator(_BaseVisionEstimator):
         try:
             for batch in tqdm(
                 dataloader,
-                desc="Estimating vision block size={}".format(self.block_size),
+                desc=f"Estimating vision block size={self.block_size}",
             ):
                 self._attn_inputs.clear()
                 self._mlp_inputs.clear()
@@ -525,7 +524,7 @@ class _BaseVisionRandomEstimator(_BaseVisionEstimator):
         generator.manual_seed(self.seed)
         return generator
 
-    def estimate_attention_heads(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_attention_heads(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         del agg
         generator = self._generator()
         importance_by_block = {}
@@ -534,7 +533,7 @@ class _BaseVisionRandomEstimator(_BaseVisionEstimator):
             importance_by_block[block_idx] = torch.rand(num_heads, generator=generator)
         return importance_by_block
 
-    def estimate_mlp_neurons(self, agg: str = "l2") -> Dict[int, torch.Tensor]:
+    def estimate_mlp_neurons(self, agg: str = "l2") -> dict[int, torch.Tensor]:
         del agg
         generator = self._generator()
         importance_by_block = {}
@@ -544,13 +543,13 @@ class _BaseVisionRandomEstimator(_BaseVisionEstimator):
             importance_by_block[block_idx] = torch.rand(output_projection.in_features, generator=generator)
         return importance_by_block
 
-    def estimate_hidden_channels(self, agg: str = "l2") -> Dict[str, torch.Tensor]:
+    def estimate_hidden_channels(self, agg: str = "l2") -> dict[str, torch.Tensor]:
         del agg
         generator = self._generator()
         importance_by_key = {}
         for block_idx, block in enumerate(self.adapter.get_blocks(self.model)):
             hidden_size = self.adapter.hidden_size(self.model, block)
-            importance_by_key["vision_block{}_hidden_channels".format(block_idx)] = torch.rand(
+            importance_by_key[f"vision_block{block_idx}_hidden_channels"] = torch.rand(
                 hidden_size,
                 generator=generator,
             )

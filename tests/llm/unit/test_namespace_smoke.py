@@ -32,7 +32,6 @@ def test_llm_public_namespaces_smoke_import():
     from carve_lm.llm.estimators import ActivationEstimator, create_estimator
     from carve_lm.llm.evaluation import LLMMeasurer
     from carve_lm.llm.pruners import WidthGroupConfig, WidthPruner
-    from carve_lm.llm.pruners.structured import StructuredBlockPruner
 
     assert __version__
     assert BaseModelAdapter is not None
@@ -42,7 +41,6 @@ def test_llm_public_namespaces_smoke_import():
     assert ActivationEstimator is not None
     assert WidthPruner is not None
     assert WidthGroupConfig is not None
-    assert StructuredBlockPruner is not None
     assert HybridDistiller is not None
     assert HybridOTDistiller is not None
     assert LogitsDistiller is not None
@@ -143,19 +141,49 @@ def test_llm_canonical_registry_names_are_listed_by_default():
     )
 
 
-def test_llm_factories_resolve_legacy_aliases_with_warnings():
+def test_legacy_registry_aliases_are_removed():
     from carve_lm.llm.estimators import create_estimator
     from carve_lm.llm.pruners import create_pruner
 
     model = SyntheticCausalLM(SyntheticConfig())
 
-    with pytest.deprecated_call(match="element.weight_magnitude"):
-        estimator = create_estimator("element.weight_magnitude", model, device="cpu")
-    with pytest.deprecated_call(match="element"):
-        pruner = create_pruner("element", model, device="cpu")
+    with pytest.raises(KeyError, match="element.weight_magnitude"):
+        create_estimator("element.weight_magnitude", model, device="cpu")
+    with pytest.raises(KeyError, match="Available"):
+        create_pruner("element", model, device="cpu")
 
-    assert estimator is not None
-    assert pruner is not None
+
+@pytest.mark.parametrize(
+    "module_name",
+    [
+        "carve_lm.llm.pruners.structured",
+        "carve_lm.llm.pruners._engine",
+        "carve_lm.llm.estimators._base",
+        "carve_lm.llm.adapters.base",
+        "carve_lm.llm.distillation.teacher_correction",
+        "carve_lm.vlm.components.language.pruners._engine",
+        "carve_lm.vlm.components.language.estimators._base",
+    ],
+)
+def test_removed_compat_modules_are_gone(module_name):
+    with pytest.raises(ModuleNotFoundError):
+        importlib.import_module(module_name)
+
+
+def test_llm_and_vlm_language_share_one_implementation():
+    from carve_lm.llm import adapters as llm_adapters
+    from carve_lm.llm import estimators as llm_estimators
+    from carve_lm.llm import pruners as llm_pruners
+    from carve_lm.vlm.components.language import adapters as vlm_adapters
+    from carve_lm.vlm.components.language import estimators as vlm_estimators
+    from carve_lm.vlm.components.language import pruners as vlm_pruners
+
+    assert llm_adapters.resolve_model_adapter is vlm_adapters.resolve_model_adapter
+    assert llm_estimators.MagnitudeEstimator is vlm_estimators.MagnitudeEstimator
+    assert llm_pruners.WidthPruner is vlm_pruners.WidthPruner
+    assert issubclass(vlm_pruners.WidthGroupPruner, llm_pruners.WidthGroupPruner)
+    assert vlm_pruners.WidthGroupPruner._manifest_filename == "vlm_pruner_manifest.json"
+    assert llm_pruners.WidthGroupPruner._manifest_filename == "llm_pruner_manifest.json"
 
 
 def test_llm_supervised_finetuner_namespace_smoke_import():

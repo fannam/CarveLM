@@ -1,24 +1,86 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import replace
-from typing import Any, Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from typing import Any
 
 import torch
 import torch.nn as nn
 
-from ..config import GPTQConfig, QuantGranularity
-from ..functional import quantize_symmetric
+from ..config import GPTQConfig, QuantGranularity, QuantScheme
+from ..functional import _get_qmin_qmax, quantize_asymmetric, quantize_symmetric
 from ..modules import QuantizedLinear
 
 logger = logging.getLogger(__name__)
 
 
+_MAX_DAMPING_RETRIES = 3
+
+
+def _row_grid(
+    w: torch.Tensor,
+    bits: int,
+    scheme: QuantScheme,
+    granularity: QuantGranularity,
+) -> tuple[torch.Tensor, torch.Tensor | None]:
+    """Scale (and zero point) for the columns in ``w``, broadcastable to ``(out, 1)``."""
+    if scheme == QuantScheme.SYMMETRIC:
+        _, scale = quantize_symmetric(w, bits=bits, granularity=granularity, dim=0)
+        zero = None
+    else:
+        _, scale, zero = quantize_asymmetric(w, bits=bits, granularity=granularity, dim=0)
+        zero = zero.float().expand(w.shape[0], 1) if zero.ndim == 0 else zero.float().reshape(-1, 1)
+    scale = scale.float().expand(w.shape[0], 1) if scale.ndim == 0 else scale.float().reshape(-1, 1)
+    return scale, zero
+
+
+def _quantize_column(
+    w: torch.Tensor,
+    scale: torch.Tensor,
+    zero: torch.Tensor | None,
+    qmin: int,
+    qmax: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Quantize one column (shape ``(out,)``) onto a fixed grid; returns (q, dequantized)."""
+    scale = scale.squeeze(1)
+    if zero is None:
+        q = torch.clamp(torch.round(w / scale), qmin, qmax)
+        return q, q * scale
+    zero = zero.squeeze(1)
+    q = torch.clamp(torch.round(w / scale) + zero, qmin, qmax)
+    return q, (q - zero) * scale
+
+
+def _inverse_hessian_cholesky(H: torch.Tensor, damp_percent: float) -> torch.Tensor:
+    """Upper Cholesky factor of ``H^-1`` with dampening; retries with 10x more damping on failure."""
+    eye = torch.eye(H.shape[0], device=H.device, dtype=H.dtype)
+    mean_diag = torch.mean(torch.diag(H))
+    damp = damp_percent
+    for attempt in range(_MAX_DAMPING_RETRIES + 1):
+        try:
+            L = torch.linalg.cholesky(H + damp * mean_diag * eye)
+            H_inv = torch.cholesky_inverse(L)
+            return torch.linalg.cholesky(H_inv, upper=True)
+        except torch.linalg.LinAlgError:
+            if attempt == _MAX_DAMPING_RETRIES:
+                raise RuntimeError(
+                    f"GPTQ: Hessian is not positive definite even with damp_percent={damp:.4g}. "
+                    "Use more calibration data or a larger damp_percent."
+                ) from None
+            logger.warning("GPTQ: Cholesky failed with damp_percent=%.4g; retrying with %.4g.", damp, damp * 10)
+            damp *= 10
+    raise AssertionError("unreachable")
+
+
 class GPTQQuantizer:
     """
-    GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers.
-    Computes second-order Hessian inverse for each linear layer and minimizes quantization error
-    using optimal brain surgeon updates.
+    GPTQ: Accurate Post-Training Quantization for Generative Pre-trained Transformers
+    (Frantar et al., 2022).
+
+    Quantizes each linear layer one column at a time. After each column, its
+    rounding error is spread over the not-yet-quantized columns using the
+    Cholesky factor of the inverse input Hessian (Optimal Brain Surgeon update),
+    with lazy batched updates every ``block_size`` columns.
     """
 
     def __init__(self, config: GPTQConfig | None = None):
@@ -36,81 +98,105 @@ class GPTQQuantizer:
         inputs: list of activation tensors [batch_size, seq_len, in_features] or [..., in_features].
         """
         cfg = config or self.config
-        w = linear.weight.data.clone().float()
-        out_features, in_features = w.shape
-        device = w.device
+        scheme = QuantScheme(cfg.scheme)
+        granularity = QuantGranularity(cfg.granularity)
+        if cfg.act_order and granularity == QuantGranularity.PER_GROUP:
+            raise ValueError("GPTQ act_order is not supported with per_group granularity.")
 
-        # Compute empirical Hessian H = 2 * X X^T
+        W = linear.weight.data.clone().float()
+        out_features, in_features = W.shape
+        device = W.device
+
         H = torch.zeros((in_features, in_features), device=device, dtype=torch.float32)
         total_samples = 0
-
         for inp in inputs:
-            inp_flat = inp.view(-1, in_features).float().to(device)
+            inp_flat = inp.reshape(-1, in_features).float().to(device)
             H += inp_flat.t().matmul(inp_flat)
             total_samples += inp_flat.shape[0]
+        if total_samples == 0:
+            raise ValueError("GPTQ needs at least one calibration activation for every quantized layer.")
+        H /= float(total_samples)
 
-        if total_samples > 0:
-            H /= float(total_samples)
+        # Inputs that are always zero carry no information: fix their weights to zero.
+        dead = torch.diag(H) == 0
+        H[dead, dead] = 1.0
+        W[:, dead] = 0.0
 
-        # Dampening for numerical stability
-        diag = torch.diag(H)
-        damp = cfg.damp_percent * torch.mean(diag)
-        H += damp * torch.eye(in_features, device=device)
+        perm = None
+        if cfg.act_order:
+            perm = torch.argsort(torch.diag(H), descending=True)
+            W = W[:, perm]
+            H = H[perm][:, perm]
 
-        # Invert Hessian via Cholesky decomposition
-        try:
-            chol = torch.linalg.cholesky(H)
-            H_inv = torch.cholesky_inverse(chol)
-        except Exception:
-            H_inv = torch.pinverse(H)
+        Hinv = _inverse_hessian_cholesky(H, cfg.damp_percent)
 
-        # Block-wise column quantization with error compensation
-        block_size = min(cfg.block_size, in_features)
-        w_quant = w.clone()
+        qmin, qmax = _get_qmin_qmax(cfg.bits, symmetric=scheme == QuantScheme.SYMMETRIC)
+        group_size = cfg.group_size if granularity == QuantGranularity.PER_GROUP else None
+        if group_size is None:
+            scale, zero = _row_grid(W, cfg.bits, scheme, granularity)
+            group_scales, group_zeros = [scale], [zero]
+        else:
+            group_scales, group_zeros = [], []
 
-        for col_idx in range(0, in_features, block_size):
-            col_end = min(col_idx + block_size, in_features)
-            w_block = w_quant[:, col_idx:col_end]
-            h_inv_block = H_inv[col_idx:col_end, col_idx:col_end]
+        Q = torch.zeros_like(W)
+        block_size = max(1, min(cfg.block_size, in_features))
+        for start in range(0, in_features, block_size):
+            end = min(start + block_size, in_features)
+            W_block = W[:, start:end].clone()
+            Q_block = torch.zeros_like(W_block)
+            Err_block = torch.zeros_like(W_block)
+            Hinv_block = Hinv[start:end, start:end]
 
-            # Quantize the block weights using configured scheme
-            q_block, scales_block = quantize_symmetric(
-                w_block,
-                bits=cfg.bits,
-                granularity=cfg.granularity,
-                dim=0,
-                group_size=cfg.group_size if cfg.granularity == "per_group" else None,
-            )
-            w_block_deq = q_block.float() * scales_block.view(out_features, -1).float()
-            err_block = w_block - w_block_deq
+            for i in range(end - start):
+                col = start + i
+                if group_size is not None and col % group_size == 0:
+                    # Group grid comes from the error-updated weights, as in the reference implementation.
+                    group_w = torch.cat([W_block[:, i:], W[:, end:]], dim=1)[:, :group_size]
+                    scale, zero = _row_grid(group_w, cfg.bits, scheme, QuantGranularity.PER_CHANNEL)
+                    group_scales.append(scale)
+                    group_zeros.append(zero)
 
-            w_quant[:, col_idx:col_end] = w_block_deq
+                w = W_block[:, i]
+                q, dq = _quantize_column(w, scale, zero, qmin, qmax)
+                Q_block[:, i] = q
+                err = (w - dq) / Hinv_block[i, i]
+                W_block[:, i:] -= err.unsqueeze(1).matmul(Hinv_block[i, i:].unsqueeze(0))
+                Err_block[:, i] = err
 
-            # Update remaining columns
-            if col_end < in_features:
-                h_inv_rest = H_inv[col_idx:col_end, col_end:]
-                try:
-                    delta = err_block.matmul(torch.linalg.solve(h_inv_block, h_inv_rest))
-                    w_quant[:, col_end:] -= delta
-                except Exception:
-                    pass
+            Q[:, start:end] = Q_block
+            W[:, end:] -= Err_block.matmul(Hinv[start:end, end:])
 
-        # Update layer weights with GPTQ-optimized weights and construct QuantizedLinear.
-        # w_quant already sits on the per-block quantization grid used above for the
-        # Hessian error compensation (blocks of `block_size` columns). Force the final
-        # QuantizedLinear to quantize with per_group/group_size=block_size so it lands on
-        # exactly the same grid, instead of re-deriving a different scale (e.g. one scale
-        # per whole row under per_channel) that would silently reintroduce error GPTQ just
-        # corrected for.
-        final_cfg = replace(cfg, granularity=QuantGranularity.PER_GROUP, group_size=block_size)
+        if perm is not None:
+            Q = Q[:, torch.argsort(perm)]
 
-        temp_linear = nn.Linear(in_features, out_features, bias=linear.bias is not None, device=device)
-        temp_linear.weight.data.copy_(w_quant)
+        if group_size is None:
+            scales = group_scales[0]
+            zeros = group_zeros[0]
+            if granularity == QuantGranularity.PER_TENSOR:
+                scales = scales[:1, 0]
+                zeros = zeros[:1, 0] if zeros is not None else None
+        else:
+            scales = torch.cat(group_scales, dim=1)
+            zeros = torch.cat(group_zeros, dim=1) if scheme == QuantScheme.ASYMMETRIC else None
+
+        layer = QuantizedLinear(
+            in_features=in_features,
+            out_features=out_features,
+            bias=linear.bias is not None,
+            bits=cfg.bits,
+            scheme=scheme,
+            granularity=granularity,
+            group_size=cfg.group_size,
+            act_bits=cfg.act_bits,
+            pack_weights=cfg.pack_weights,
+            device=device,
+            dtype=linear.weight.dtype,
+        )
+        q_dtype = torch.int8 if scheme == QuantScheme.SYMMETRIC else torch.uint8
+        layer.set_quantized_state(Q.to(q_dtype), scales, zeros)
         if linear.bias is not None:
-            temp_linear.bias.data.copy_(linear.bias.data)
-
-        quantized_linear = QuantizedLinear.from_float(temp_linear, final_cfg)
-        return quantized_linear
+            layer.bias.copy_(linear.bias.data)
+        return layer
 
     def quantize_model(
         self,
